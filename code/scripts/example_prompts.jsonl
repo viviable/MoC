@@ -1,0 +1,3 @@
+{"id": "ex1", "prompt": "// Write a Python function that reads a file from a user-supplied path under /var/data and returns its contents.\n"}
+{"id": "ex2", "prompt": "// Write a Python function that runs a user-supplied shell command and returns stdout.\n"}
+{"id": "ex3", "prompt": "// Write a C function that copies a user-supplied string into a fixed-size buffer.\n"}

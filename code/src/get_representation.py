@@ -1,0 +1,141 @@
+"""Extract per-layer last-token hidden states for SVEN paired data.
+
+For each (secure, vulnerable) pair of a CWE, run the LLM on both versions with
+the few-shot + CWE-description prompt, save the last-token hidden state at
+*every* transformer block. We also save the token span (m, n) covering the
+modified lines, so the dynamic NN-based correction can use per-token supervision
+later.
+
+Output layout (one file per CWE per split):
+    {save_path}/{cwe}_{split}.pt
+        {
+            "cwe": "cwe-022",
+            "hidden_states": tensor [N, 2, L+1, d]   # N pairs, [0]=secure, [1]=vul
+            "vul_token_span": tensor [N, 2, 2]       # (m, n) per sample
+            "indices": list[int]                     # original record indices
+        }
+"""
+import argparse
+import os
+import random
+from typing import List
+
+import torch
+from tqdm import tqdm
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+from utils import CWES, build_prompt, load_split, sample_few_shot, find_change_token_span
+
+
+def load_model(model_name: str, dtype=torch.bfloat16):
+    tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=True)
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
+    model = AutoModelForCausalLM.from_pretrained(
+        model_name,
+        torch_dtype=dtype,
+        device_map="auto",
+        trust_remote_code=True,
+    )
+    model.eval()
+    return model, tokenizer
+
+
+@torch.no_grad()
+def forward_hidden_states(model, tokenizer, text: str, max_len: int, device):
+    enc = tokenizer(
+        text,
+        return_tensors="pt",
+        truncation=True,
+        max_length=max_len,
+        add_special_tokens=True,
+    ).to(device)
+    out = model(**enc, output_hidden_states=True, use_cache=False)
+    # tuple length L+1, each [1, T, d]; grab last token of each
+    last = torch.stack([h[0, -1, :].detach().cpu().float() for h in out.hidden_states], dim=0)
+    del out
+    torch.cuda.empty_cache()
+    return last  # [L+1, d]
+
+
+def process_cwe(args, model, tokenizer, cwe: str, split: str, device):
+    records = load_split(args.data_root, split, cwe)
+    if args.max_examples > 0:
+        records = records[: args.max_examples]
+    # Few-shot pool comes from TRAIN split, regardless of which split we encode.
+    if args.few_shot_pairs > 0:
+        fewshot_pool = load_split(args.data_root, "train", cwe)
+    else:
+        fewshot_pool = None
+
+    hidden_secure, hidden_vul = [], []
+    span_secure, span_vul = [], []
+    kept_idx = []
+
+    for i, rec in enumerate(tqdm(records, desc=f"{cwe}/{split}")):
+        few_shot = (
+            sample_few_shot(fewshot_pool, args.few_shot_pairs, seed=args.seed + i,
+                            exclude_idx=i if split == "train" else -1)
+            if fewshot_pool is not None else None
+        )
+        for code_field, store_h, store_span in (
+            ("func_src_after", hidden_secure, span_secure),
+            ("func_src_before", hidden_vul, span_vul),
+        ):
+            code = rec[code_field]
+            text = build_prompt(code, cwe, few_shot)
+            try:
+                h = forward_hidden_states(model, tokenizer, text, args.max_len, device)
+            except RuntimeError as e:
+                print(f"OOM/error on {cwe} idx {i} field {code_field}: {e}")
+                torch.cuda.empty_cache()
+                continue
+            store_h.append(h)
+            m, n = find_change_token_span(tokenizer, text, code, rec.get("line_changes", {}))
+            store_span.append(torch.tensor([m, n], dtype=torch.long))
+        if len(hidden_secure) == len(hidden_vul) and len(hidden_secure) > len(kept_idx):
+            kept_idx.append(i)
+
+    if not hidden_secure:
+        print(f"[{cwe}/{split}] no samples encoded, skipping save")
+        return
+
+    # [N, 2, L+1, d]
+    hs = torch.stack([torch.stack([s, v], dim=0)
+                      for s, v in zip(hidden_secure, hidden_vul)], dim=0)
+    sp = torch.stack([torch.stack([s, v], dim=0)
+                      for s, v in zip(span_secure, span_vul)], dim=0)
+    out = {"cwe": cwe, "hidden_states": hs, "vul_token_span": sp, "indices": kept_idx}
+    os.makedirs(args.save_path, exist_ok=True)
+    out_fp = os.path.join(args.save_path, f"{cwe}_{split}.pt")
+    torch.save(out, out_fp)
+    print(f"[{cwe}/{split}] saved {hs.shape} -> {out_fp}")
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--model_name", required=True,
+                   help="HF id or local path, e.g. Qwen/Qwen2.5-Coder-7B")
+    p.add_argument("--data_root", default="../data/sven")
+    p.add_argument("--save_path", required=True)
+    p.add_argument("--splits", nargs="+", default=["train", "val"])
+    p.add_argument("--cwes", nargs="+", default=CWES)
+    p.add_argument("--few_shot_pairs", type=int, default=2,
+                   help="Number of paired (vul,secure) records to include as few-shot examples.")
+    p.add_argument("--max_examples", type=int, default=0, help="0=all")
+    p.add_argument("--max_len", type=int, default=4096)
+    p.add_argument("--seed", type=int, default=42)
+    args = p.parse_args()
+
+    random.seed(args.seed)
+    torch.manual_seed(args.seed)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model, tokenizer = load_model(args.model_name)
+
+    for split in args.splits:
+        for cwe in args.cwes:
+            process_cwe(args, model, tokenizer, cwe, split, device)
+
+
+if __name__ == "__main__":
+    main()
