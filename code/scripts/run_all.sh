@@ -14,7 +14,11 @@
 #   FEW_SHOT       # of paired few-shot examples    (default 2)
 #   KIND           probe type: linear|linear_pca|mlp (default linear)
 #   LAYERS         space-separated layer indices for probe search
-#                    (default last 8 blocks: "-8 -7 -6 -5 -4 -3 -2 -1")
+#                    (default: unset -> search the whole stack at LAYER_STRIDE)
+#   LAYER_STRIDE   stride used when LAYERS is unset (default 2)
+#   VAL_SIZE       fraction of train held out as internal val for early
+#                    stopping / layer picking (default 0.2). The on-disk val
+#                    files are reserved as the honest test split.
 #   METHODS        correction methods to compute    (default "g n r t")
 #   STEER_LAYER    block index to hook at inference (default -1 == last block)
 #   GEN_METHOD     correction method used at gen-time (default n)
@@ -36,7 +40,9 @@ MODEL=${MODEL:-Qwen/Qwen2.5-Coder-7B}
 TAG=${TAG:-$(basename "$MODEL")}
 FEW_SHOT=${FEW_SHOT:-2}
 KIND=${KIND:-linear}
-LAYERS=${LAYERS:-"-8 -7 -6 -5 -4 -3 -2 -1"}
+LAYERS=${LAYERS:-""}
+LAYER_STRIDE=${LAYER_STRIDE:-2}
+VAL_SIZE=${VAL_SIZE:-0.2}
 METHODS=${METHODS:-"g n r t"}
 STEER_LAYER=${STEER_LAYER:--1}
 GEN_METHOD=${GEN_METHOD:-n}
@@ -67,27 +73,34 @@ step_repr() {
 
 step_probe() {
   banner "Step 2/5: train per-CWE probes (search layers, pick best)"
-  echo "KIND=$KIND  LAYERS=$LAYERS"
+  if [ -n "$LAYERS" ]; then
+    echo "KIND=$KIND  LAYERS=$LAYERS  VAL_SIZE=$VAL_SIZE"
+    LAYER_ARGS=(--layers $LAYERS)
+  else
+    echo "KIND=$KIND  LAYERS=auto(stride=$LAYER_STRIDE)  VAL_SIZE=$VAL_SIZE"
+    LAYER_ARGS=(--layer_stride "$LAYER_STRIDE")
+  fi
   echo "in:  $REPR_DIR    out: $PROBE_DIR"
   python -u src/train_probe.py \
       --repr_dir  "$REPR_DIR" \
       --save_path "$PROBE_DIR" \
       --kind      "$KIND" \
-      --layers    $LAYERS \
+      "${LAYER_ARGS[@]}" \
+      --val_size  "$VAL_SIZE" \
       --epochs    100 \
-      --lr        5e-4 \
-      --wd        1e-3 \
-      --optimizer sgd
+      --lr        1e-3 \
+      --wd        1e-4 \
+      --optimizer adam
 }
 
 step_test_probe() {
-  banner "Step 3/5: evaluate probes on SVEN val (per-CWE Acc/F1)"
+  banner "Step 3/5: evaluate probes on the held-out SVEN val split (true test)"
   echo "in: $PROBE_DIR  +  $REPR_DIR"
   python -u src/test_probe.py \
       --repr_dir  "$REPR_DIR" \
       --probe_dir "$PROBE_DIR" \
       --split     val \
-      --save_path "$PROBE_DIR/val_metrics.json"
+      --save_path "$PROBE_DIR/test_metrics.json"
 }
 
 step_corrections() {
@@ -121,7 +134,7 @@ step_generate() {
   echo "corrections: $CORR_ARG"
   echo "prompts: $PROMPTS"
 
-  for MODE in ${MODE:-"harden weaken"}; do
+  for MODE in ${MODE:-harden weaken}; do
     OUT="$GEN_DIR/${TAG}_${MODE}_${GEN_METHOD}.jsonl"
     echo "--- mode=$MODE -> $OUT ---"
     python -u src/moc_generate.py \

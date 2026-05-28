@@ -1,9 +1,12 @@
 """Per-CWE linear/MLP probe training over saved hidden states.
 
-For each layer index in --layers (default: all layers), we train one probe per
-CWE, then pick the layer with the best validation accuracy as L*. The chosen
-layer index, the probe weights, and (optionally) the fitted PCA reducer are
-saved per CWE under --save_path.
+For each layer index in --layers (default: every --layer_stride-th layer over
+the whole stack), we train one probe per CWE, then pick the layer with the best
+internal-validation accuracy as L*. The on-disk val split is treated as a
+held-out test set and is NEVER read here -- train_probe always carves its own
+val out of the train split (--val_size) for early stopping and layer
+selection, so val_acc/per_layer_acc reported below are not the same number as
+test_probe will report.
 
 Output for each CWE:
     {save_path}/{cwe}_probe.pt = {
@@ -48,7 +51,7 @@ def load_layer_data(repr_dir: str, cwe: str, split: str, layer_idx: int) -> Tupl
     return X, y
 
 
-def run_layer(args, X_tr, y_tr, X_val, y_val, device) -> Tuple[nn.Module, float, float, PCAReducer]:
+def run_layer(args, X_tr, y_tr, X_val, y_val, device) -> Tuple[nn.Module, float, float, PCAReducer, torch.Tensor, torch.Tensor]:
     input_dim = X_tr.size(1)
     reducer = None
     if args.kind == "linear_pca":
@@ -60,9 +63,16 @@ def run_layer(args, X_tr, y_tr, X_val, y_val, device) -> Tuple[nn.Module, float,
     else:
         kind = args.kind
 
+    # Standardize per-feature; stats fit on train only.
+    mu = X_tr.mean(dim=0)
+    sigma = X_tr.std(dim=0).clamp_min(1e-6)
+    X_tr = (X_tr - mu) / sigma
+    X_val = (X_val - mu) / sigma
+
     probe = build_probe(kind, input_dim, hidden_size=args.hidden_size).to(device)
-    optimizer = optim.SGD(probe.parameters(), lr=args.lr, momentum=0.9, weight_decay=args.wd)
-    if args.optimizer == "adam":
+    if args.optimizer == "sgd":
+        optimizer = optim.SGD(probe.parameters(), lr=args.lr, momentum=0.9, weight_decay=args.wd)
+    else:
         optimizer = optim.Adam(probe.parameters(), lr=args.lr, weight_decay=args.wd)
     criterion = nn.CrossEntropyLoss()
 
@@ -92,7 +102,7 @@ def run_layer(args, X_tr, y_tr, X_val, y_val, device) -> Tuple[nn.Module, float,
             best_acc, best_f1 = acc, f1
             best_state = {k: v.detach().cpu().clone() for k, v in probe.state_dict().items()}
     probe.load_state_dict(best_state)
-    return probe, best_acc, best_f1, reducer
+    return probe, best_acc, best_f1, reducer, mu, sigma
 
 
 def train_one_cwe(args, cwe: str, device):
@@ -102,30 +112,49 @@ def train_one_cwe(args, cwe: str, device):
     if args.layers:
         layers = args.layers
     else:
-        layers = list(range(n_layers))
+        stride = max(1, args.layer_stride)
+        layers = list(range(0, n_layers, stride))
 
-    # Build val set: if val file exists use it, else split from train.
-    val_fp = os.path.join(args.repr_dir, f"{cwe}_val.pt")
-    have_val = os.path.exists(val_fp)
-
+    # Carve an internal val out of train (stratified, fixed seed) for early
+    # stopping and layer picking. The on-disk val files are intentionally not
+    # read here -- they are the held-out test set, evaluated by test_probe.
     per_layer_acc, per_layer_f1 = [], []
     best_pkg = None
     for layer in layers:
-        X_tr, y_tr = load_layer_data(args.repr_dir, cwe, "train", layer)
-        if have_val:
-            X_val, y_val = load_layer_data(args.repr_dir, cwe, "val", layer)
-        else:
-            idx = np.arange(X_tr.size(0))
-            tr_idx, val_idx = train_test_split(idx, test_size=0.2, random_state=42,
-                                               stratify=y_tr.numpy())
-            X_val, y_val = X_tr[val_idx], y_tr[val_idx]
-            X_tr, y_tr = X_tr[tr_idx], y_tr[tr_idx]
+        X_full, y_full = load_layer_data(args.repr_dir, cwe, "train", layer)
+        idx = np.arange(X_full.size(0))
+        tr_idx, val_idx = train_test_split(
+            idx, test_size=args.val_size, random_state=args.seed,
+            stratify=y_full.numpy(),
+        )
+        X_tr, y_tr = X_full[tr_idx], y_full[tr_idx]
+        X_val, y_val = X_full[val_idx], y_full[val_idx]
 
-        probe, acc, f1, reducer = run_layer(args, X_tr, y_tr, X_val, y_val, device)
+        probe, acc, f1, reducer, mu, sigma = run_layer(args, X_tr, y_tr, X_val, y_val, device)
         per_layer_acc.append(acc)
         per_layer_f1.append(f1)
         print(f"  [{cwe}] layer {layer}: acc={acc:.3f} f1={f1:.3f}")
         if best_pkg is None or acc > best_pkg["val_acc"]:
+            # For the linear probe, fold the standardization (mu, sigma) directly
+            # into W and b so the saved probe consumes raw hidden states. This
+            # keeps the API stable for test_probe/corrections/moc_generate.
+            #   logits = W @ ((x - mu) / sigma) + b
+            #          = (W / sigma) @ x + (b - (W / sigma) @ mu)
+            state_to_save = probe.state_dict()
+            scaler_to_save = None
+            if args.kind in ("linear", "linear_pca"):
+                W = state_to_save["output.weight"]      # [2, in]
+                b = state_to_save["output.bias"]        # [2]
+                sigma_dev = sigma.to(W.device)
+                mu_dev = mu.to(W.device)
+                W_folded = W / sigma_dev.unsqueeze(0)
+                b_folded = b - W_folded @ mu_dev
+                state_to_save = dict(state_to_save)
+                state_to_save["output.weight"] = W_folded
+                state_to_save["output.bias"] = b_folded
+            else:
+                # MLP can't fold cleanly; downstream must apply scaler manually.
+                scaler_to_save = {"mean": mu.cpu(), "std": sigma.cpu()}
             best_pkg = {
                 "cwe": cwe,
                 "kind": args.kind,
@@ -133,9 +162,10 @@ def train_one_cwe(args, cwe: str, device):
                 "input_dim": (args.pca_dim if args.kind == "linear_pca" else X_tr.size(1)),
                 "hidden_dim": args.hidden_size,
                 "pca_dim": args.pca_dim if args.kind == "linear_pca" else 0,
-                "state_dict": probe.state_dict(),
+                "state_dict": state_to_save,
                 "pca": ({"mean": reducer.mean, "components": reducer.components}
                         if reducer is not None else None),
+                "scaler": scaler_to_save,
                 "val_acc": acc,
                 "val_f1": f1,
             }
@@ -159,12 +189,20 @@ def main():
     p.add_argument("--pca_dim", type=int, default=64,
                    help="PCA target dim (only when --kind=linear_pca).")
     p.add_argument("--layers", type=int, nargs="*", default=None,
-                   help="If unset, search every layer. Use negative idx to count from end.")
+                   help="If unset, search layers strided by --layer_stride over the whole "
+                        "stack. Use negative idx to count from end.")
+    p.add_argument("--layer_stride", type=int, default=1,
+                   help="Stride used to enumerate layers when --layers is unset. "
+                        "Set to 2 to search every other layer.")
+    p.add_argument("--val_size", type=float, default=0.2,
+                   help="Fraction of the train split held out (stratified) as the "
+                        "internal val set for early stopping and layer selection. "
+                        "The on-disk val files are never read here.")
     p.add_argument("--epochs", type=int, default=100)
     p.add_argument("--batch_size", type=int, default=64)
-    p.add_argument("--lr", type=float, default=5e-4)
-    p.add_argument("--wd", type=float, default=1e-3)
-    p.add_argument("--optimizer", choices=["sgd", "adam"], default="sgd")
+    p.add_argument("--lr", type=float, default=1e-3)
+    p.add_argument("--wd", type=float, default=1e-4)
+    p.add_argument("--optimizer", choices=["sgd", "adam"], default="adam")
     p.add_argument("--seed", type=int, default=42)
     args = p.parse_args()
 

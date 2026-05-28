@@ -1,0 +1,8 @@
+# Generated model artifacts and caches
+code/representations/**/*.pt
+code/corrections/**/*.pt
+code/probes/**/*.pt
+code/probes/**/val_metrics.json
+code/generations/*.jsonl
+code/src/__pycache__/
+*.pyc

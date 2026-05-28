@@ -4,7 +4,7 @@ set -euo pipefail
 MODEL=${MODEL:-Qwen2.5-Coder-7B}
 REPR_DIR=${REPR_DIR:-"$(dirname "$0")/../representations/$MODEL"}
 PROBE_DIR=${PROBE_DIR:-"$(dirname "$0")/../probes/$MODEL"}
-SAVE_PATH=${SAVE_PATH:-"$(dirname "$0")/../probes/$MODEL/val_metrics.json"}
+SAVE_PATH=${SAVE_PATH:-"$(dirname "$0")/../probes/$MODEL/test_metrics.json"}
 
 cd "$(dirname "$0")/../src"
 python -u test_probe.py \

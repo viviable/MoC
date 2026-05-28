@@ -1,0 +1,85 @@
+\section*{Appendix 0: Probe Training/Eval Methodology Fixes}
+
+This appendix documents two changes to the probing pipeline that affect how
+layers are searched and how reported numbers should be interpreted.
+
+\subsection*{1. Wider Layer Search}
+
+\paragraph{Before.} The default layer set was hard-coded to the last eight
+transformer blocks, \verb|LAYERS="-8 -7 -6 -5 -4 -3 -2 -1"|. For ``what the
+model knows'' style probes, peak accuracy is typically mid-stack, so anchoring
+the search at the top of the network systematically misses the best layer.
+
+\paragraph{After.} \verb|train_probe.py| now exposes a
+\verb|--layer_stride| argument; when \verb|--layers| is left unset, it
+enumerates
+\[
+  \mathrm{layers} \;=\; \mathrm{range}(0,\; n_{\text{layers}},\; \text{stride})
+\]
+over the whole stack. The shell entry points (\verb|run_all.sh|,
+\verb|train_probe.sh|) drop the hard-coded list and default to
+\verb|LAYERS=""|, \verb|LAYER_STRIDE=2|, so out of the box the probe is
+trained on every other layer of the entire model and \verb|train_probe.py|
+picks $L^{*}$ by internal-val accuracy. Setting \verb|LAYERS=...| explicitly
+still works as an override.
+
+\subsection*{2. Honest Validation and a True Held-Out Test Split}
+
+\paragraph{Before.} \verb|train_probe.py| read the on-disk
+\verb|{cwe}_val.pt| files, used them for early stopping and for choosing
+$L^{*}$, and then \emph{reported} the best val accuracy of the selected layer.
+Because the same set drove model selection and evaluation, the reported number
+was biased upward (selection bias over layers, optimization bias from early
+stopping).
+
+\paragraph{After.} The on-disk val files are now treated as a held-out test
+set and are \emph{never} read during training. Inside
+\verb|train_one_cwe|, the training data is split once with a stratified,
+seed-fixed \verb|train_test_split|:
+\[
+  \text{train.pt} \;\longrightarrow\;
+  \underbrace{\text{train}_{\text{fit}}}_{\text{gradient updates}}
+  \;\cup\;
+  \underbrace{\text{val}_{\text{internal}}}_{\text{early stop, pick }L^{*}}
+\]
+controlled by \verb|--val_size| (default $0.2$, seed = \verb|--seed|).
+Per-layer accuracies, the early-stop checkpoint, and the chosen $L^{*}$ are
+all driven by $\text{val}_{\text{internal}}$, which lives entirely inside the
+train split.
+
+\verb|test_probe.py| then evaluates the saved probe on the on-disk val
+files, which the training procedure has never touched. This yields an
+unbiased, honest estimate. The pipeline writes the result to
+\verb|probes/$TAG/test_metrics.json| (renamed from \verb|val_metrics.json|).
+
+\subsection*{Files Touched}
+
+\begin{itemize}
+  \item \verb|src/train_probe.py| --- added \verb|--layer_stride| and
+        \verb|--val_size|; rewrote \verb|train_one_cwe| to always carve an
+        internal val from train and to stop reading on-disk val files;
+        updated module docstring.
+  \item \verb|src/test_probe.py| --- docstring clarified that the on-disk
+        val split is the honest held-out test set.
+  \item \verb|scripts/run_all.sh| --- new \verb|LAYER_STRIDE| and
+        \verb|VAL_SIZE| knobs; default \verb|LAYERS| now empty;
+        \verb|step_probe| passes \verb|--layers| or \verb|--layer_stride|
+        conditionally; \verb|step_test_probe| writes
+        \verb|test_metrics.json|.
+  \item \verb|scripts/train_probe.sh| --- same default/knob updates as
+        \verb|run_all.sh|.
+  \item \verb|scripts/test_probe.sh| --- default output renamed to
+        \verb|test_metrics.json|.
+\end{itemize}
+
+\subsection*{Reading the Numbers}
+
+After these changes, two accuracies appear in the pipeline and should not be
+conflated:
+\begin{itemize}
+  \item \verb|val_acc| / \verb|per_layer_acc| inside each \verb|*_probe.pt|:
+        accuracy on $\text{val}_{\text{internal}}$, used only for layer
+        selection. Optimistic by construction.
+  \item \verb|test_metrics.json| from \verb|test_probe.py|: accuracy on the
+        held-out on-disk val split. This is the number to report.
+\end{itemize}

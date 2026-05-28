@@ -1,4 +1,10 @@
-"""Evaluate trained probes on cached val (or test) representations."""
+"""Evaluate trained probes on the held-out test split.
+
+The on-disk file naming uses the SVEN convention ({cwe}_val.pt), but
+train_probe never reads these -- it carves its own val out of train -- so the
+numbers reported here are an honest, held-out estimate. Pass --split test if
+you have a separate {cwe}_test.pt available; default is "val".
+"""
 import argparse
 import json
 import os
@@ -25,6 +31,16 @@ def load_probe(probe_path: str):
     return pkg, probe, reducer
 
 
+def apply_scaler(X: torch.Tensor, pkg) -> torch.Tensor:
+    """Apply standardization stored in the probe pkg, if any. For kind=linear/
+    linear_pca, the scaler is folded into W/b at save time and pkg["scaler"]
+    is None — this is a no-op."""
+    scaler = pkg.get("scaler") if isinstance(pkg, dict) else None
+    if scaler is None:
+        return X
+    return (X - scaler["mean"]) / scaler["std"]
+
+
 def evaluate(repr_dir: str, split: str, cwe: str, probe_dir: str):
     blob = torch.load(os.path.join(repr_dir, f"{cwe}_{split}.pt"),
                       map_location="cpu", weights_only=False)
@@ -36,6 +52,7 @@ def evaluate(repr_dir: str, split: str, cwe: str, probe_dir: str):
     y = np.concatenate([np.ones(N), np.zeros(N)])
     if reducer is not None:
         X = reducer.transform(X)
+    X = apply_scaler(X, pkg)
     with torch.no_grad():
         logits = probe(X)
         preds = logits.argmax(dim=-1).numpy()

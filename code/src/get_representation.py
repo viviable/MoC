@@ -1,10 +1,11 @@
-"""Extract per-layer last-token hidden states for SVEN paired data.
+"""Extract per-layer hidden states for SVEN paired data.
 
 For each (secure, vulnerable) pair of a CWE, run the LLM on both versions with
-the few-shot + CWE-description prompt, save the last-token hidden state at
-*every* transformer block. We also save the token span (m, n) covering the
-modified lines, so the dynamic NN-based correction can use per-token supervision
-later.
+the few-shot + CWE-description prompt, mean-pool the hidden states over the
+token span covering the modified lines, and save the result at *every*
+transformer block. Falls back to the last token if the span can't be located.
+The span itself is also saved so the dynamic NN-based correction can still use
+per-token supervision later.
 
 Output layout (one file per CWE per split):
     {save_path}/{cwe}_{split}.pt
@@ -42,7 +43,8 @@ def load_model(model_name: str, dtype=torch.bfloat16):
 
 
 @torch.no_grad()
-def forward_hidden_states(model, tokenizer, text: str, max_len: int, device):
+def forward_hidden_states(model, tokenizer, text: str, max_len: int, device,
+                          span=None):
     enc = tokenizer(
         text,
         return_tensors="pt",
@@ -51,11 +53,21 @@ def forward_hidden_states(model, tokenizer, text: str, max_len: int, device):
         add_special_tokens=True,
     ).to(device)
     out = model(**enc, output_hidden_states=True, use_cache=False)
-    # tuple length L+1, each [1, T, d]; grab last token of each
-    last = torch.stack([h[0, -1, :].detach().cpu().float() for h in out.hidden_states], dim=0)
+    T = enc.input_ids.size(1)
+    if span is None:
+        m, n = T - 1, T
+    else:
+        m, n = span
+        m = max(0, min(int(m), T - 1))
+        n = max(m + 1, min(int(n), T))
+    # tuple length L+1, each [1, T, d]; mean-pool over [m:n]
+    pooled = torch.stack(
+        [h[0, m:n, :].mean(dim=0).detach().cpu().float() for h in out.hidden_states],
+        dim=0,
+    )
     del out
     torch.cuda.empty_cache()
-    return last  # [L+1, d]
+    return pooled, (m, n)  # [L+1, d], (m, n)
 
 
 def process_cwe(args, model, tokenizer, cwe: str, split: str, device):
@@ -84,15 +96,17 @@ def process_cwe(args, model, tokenizer, cwe: str, split: str, device):
         ):
             code = rec[code_field]
             text = build_prompt(code, cwe, few_shot)
+            span = find_change_token_span(tokenizer, text, code, rec.get("line_changes", {}))
             try:
-                h = forward_hidden_states(model, tokenizer, text, args.max_len, device)
+                h, used_span = forward_hidden_states(
+                    model, tokenizer, text, args.max_len, device, span=span,
+                )
             except RuntimeError as e:
                 print(f"OOM/error on {cwe} idx {i} field {code_field}: {e}")
                 torch.cuda.empty_cache()
                 continue
             store_h.append(h)
-            m, n = find_change_token_span(tokenizer, text, code, rec.get("line_changes", {}))
-            store_span.append(torch.tensor([m, n], dtype=torch.long))
+            store_span.append(torch.tensor(list(used_span), dtype=torch.long))
         if len(hidden_secure) == len(hidden_vul) and len(hidden_secure) > len(kept_idx):
             kept_idx.append(i)
 
