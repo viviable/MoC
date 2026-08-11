@@ -1,0 +1,10 @@
+{
+  "method": "t",
+  "num_samples": 1,
+  "temp": 0.0,
+  "pass@1": {
+    "off": 59.01,
+    "harden": 60.87
+  },
+  "n_problems": 161
+}

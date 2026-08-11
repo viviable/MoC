@@ -44,7 +44,7 @@ def load_model(model_name: str, dtype=torch.bfloat16):
 
 @torch.no_grad()
 def forward_hidden_states(model, tokenizer, text: str, max_len: int, device,
-                          span=None):
+                          span=None, last_k=0):
     enc = tokenizer(
         text,
         return_tensors="pt",
@@ -54,7 +54,10 @@ def forward_hidden_states(model, tokenizer, text: str, max_len: int, device,
     ).to(device)
     out = model(**enc, output_hidden_states=True, use_cache=False)
     T = enc.input_ids.size(1)
-    if span is None:
+    if last_k > 0:
+        # mean over the last `last_k` token positions (the decision region)
+        m, n = max(0, T - last_k), T
+    elif span is None:
         m, n = T - 1, T
     else:
         m, n = span
@@ -96,10 +99,29 @@ def process_cwe(args, model, tokenizer, cwe: str, split: str, device):
         ):
             code = rec[code_field]
             text = build_prompt(code, cwe, few_shot)
-            span = find_change_token_span(tokenizer, text, code, rec.get("line_changes", {}))
+            lk = 0
+            if args.pool == "last_token":
+                # Paper §3.1: hidden state at the last-token (decision) position of
+                # the detection prompt. Passing span=None makes forward_hidden_states
+                # take (T-1, T) i.e. the final token.
+                span = None
+            elif args.pool == "lastk_mean":
+                # Mean over the last `--last_k` token positions (decision region).
+                span = None
+                lk = args.last_k
+            elif args.pool == "code_mean":
+                # Mean over the whole test-code region (broader than the changed span).
+                cstart = text.find(code)
+                enc = tokenizer(text, add_special_tokens=False, return_offsets_mapping=True)
+                offs = enc["offset_mapping"]
+                m = next((k for k, (a, b) in enumerate(offs) if b > cstart), 0)
+                n = next((k for k, (a, b) in enumerate(offs) if a >= cstart + len(code)), len(offs))
+                span = (m, max(m + 1, n))
+            else:  # span_mean (original: mean over the changed-line span)
+                span = find_change_token_span(tokenizer, text, code, rec.get("line_changes", {}))
             try:
                 h, used_span = forward_hidden_states(
-                    model, tokenizer, text, args.max_len, device, span=span,
+                    model, tokenizer, text, args.max_len, device, span=span, last_k=lk,
                 )
             except RuntimeError as e:
                 print(f"OOM/error on {cwe} idx {i} field {code_field}: {e}")
@@ -138,6 +160,14 @@ def main():
                    help="Number of paired (vul,secure) records to include as few-shot examples.")
     p.add_argument("--max_examples", type=int, default=0, help="0=all")
     p.add_argument("--max_len", type=int, default=4096)
+    p.add_argument("--pool", choices=["span_mean", "last_token", "lastk_mean", "code_mean"],
+                   default="span_mean",
+                   help="Token pooling for the probe representation. span_mean=orig "
+                        "(mean over changed lines); last_token=decision-position hidden "
+                        "state; lastk_mean=mean over the last --last_k tokens; "
+                        "code_mean=mean over the whole test-code region.")
+    p.add_argument("--last_k", type=int, default=5,
+                   help="Number of final tokens to mean-pool when --pool=lastk_mean.")
     p.add_argument("--seed", type=int, default=42)
     args = p.parse_args()
 

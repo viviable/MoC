@@ -55,6 +55,79 @@ def load_all_probes(probe_dir: str, cwes: List[str], device: torch.device,
     return probes
 
 
+def load_gate_probes(probe_dir: str, cwes: List[str], device: torch.device):
+    """Load per-CWE probes WITHOUT requiring best_layer == steer_layer.
+
+    Used for the *decoupled* gate: each CWE's probe is evaluated at its own
+    best (mid) layer to decide whether to steer, while the correction is still
+    applied at the (last) steer layer. Returns cwe -> {probe, reducer, layer},
+    where `layer` is the probe's best_layer (a negative index into the
+    hidden_states tuple, which equals the negative index of the decoder block
+    whose output must be read -- see register_decoupled_gates).
+    """
+    probes = {}
+    for cwe in cwes:
+        fp = os.path.join(probe_dir, f"{cwe}_probe.pt")
+        if not os.path.exists(fp):
+            continue
+        pkg = torch.load(fp, map_location="cpu", weights_only=False)
+        kind = "linear" if pkg["kind"] in ("linear", "linear_pca") else "mlp"
+        probe = build_probe(kind, pkg["input_dim"], hidden_size=pkg["hidden_dim"]).to(device)
+        probe.load_state_dict({k: v.to(device) for k, v in pkg["state_dict"].items()})
+        probe.eval()
+        reducer = None
+        if pkg["pca"] is not None:
+            reducer = PCAReducer(n_components=pkg["pca_dim"])
+            reducer.mean = pkg["pca"]["mean"].to(device)
+            reducer.components = pkg["pca"]["components"].to(device)
+        probes[cwe] = {"probe": probe, "reducer": reducer, "layer": int(pkg["best_layer"])}
+    return probes
+
+
+class GateReader:
+    """Read-only hook on a mid layer: evaluates the probes assigned to this
+    layer on the current last-token hidden state and stores p(vulnerable) in a
+    shared dict for the downstream steerer to consume. Never modifies output."""
+
+    def __init__(self, entries, gate_store: Dict[str, torch.Tensor]):
+        # entries: list of (cwe, probe, reducer)
+        self.entries = entries
+        self.gate_store = gate_store
+
+    @torch.no_grad()
+    def __call__(self, module, inputs, output):
+        hs = output[0] if isinstance(output, tuple) else output
+        last = hs[:, -1, :].float()
+        for cwe, probe, reducer in self.entries:
+            inp = last if reducer is None else reducer.transform(last)
+            logits = probe(inp)
+            self.gate_store[cwe] = torch.softmax(logits, dim=-1)[:, 0]  # [B]
+        return output
+
+
+def register_decoupled_gates(model: nn.Module, gate_probes: Dict,
+                             gate_store: Dict[str, torch.Tensor]):
+    """Group gate probes by their layer and register one GateReader per layer.
+
+    A probe whose best_layer is L (negative) was trained on hidden_states[L];
+    that state is exactly the output of decoder block `layers[L]` (same negative
+    index), because hidden_states has one extra leading entry (embeddings). So
+    we hook layers[L]. All readers run before the steerer (mid layers execute
+    before the last block), so the gate values are fresh for the current token.
+    Returns the list of hook handles.
+    """
+    layers = get_decoder_layers(model)
+    by_layer: Dict[int, list] = {}
+    for cwe, ent in gate_probes.items():
+        by_layer.setdefault(ent["layer"], []).append((cwe, ent["probe"], ent["reducer"]))
+    handles = []
+    for layer_idx, entries in by_layer.items():
+        reader = GateReader(entries, gate_store)
+        handles.append(layers[layer_idx].register_forward_hook(reader))
+        print(f"[MoC] gate reader @ layer {layer_idx}: {[c for c, _, _ in entries]}", flush=True)
+    return handles
+
+
 def load_static_corrections(path: str, cwes: List[str], device: torch.device):
     blob = torch.load(path, map_location=device, weights_only=False)
     return {cwe: blob["delta"][cwe].to(device).float()
@@ -86,13 +159,30 @@ class MoCSteerer:
     def __init__(self, probes: Dict, static_corr: Optional[Dict[str, torch.Tensor]],
                  dynamic_corr: Optional[Dict[str, nn.Module]],
                  mode: str = "harden", decay_rate: float = 0.05,
-                 max_delta_norm: float = 0.0):
+                 max_delta_norm: float = 0.0,
+                 gate_threshold: float = 0.0, lambda_coef: float = 0.0,
+                 unit_normalize: bool = False,
+                 gate_store: Optional[Dict[str, torch.Tensor]] = None):
         self.probes = probes
+        # Decoupled gate: when gate_store is provided, the harden gate is read
+        # from it (populated upstream by GateReader hooks at each CWE's own best
+        # mid layer) instead of evaluating self.probes at the steer layer.
+        self.gate_store = gate_store
+        self.decoupled = gate_store is not None
         self.static_corr = static_corr or {}
         self.dynamic_corr = dynamic_corr or {}
         self.mode = mode  # "harden" | "weaken" | "off"
         self.decay_rate = decay_rate
         self.max_delta_norm = max_delta_norm
+        # Improved conditional steering (all default to the original behaviour):
+        #   gate_threshold tau>0  -> soft gate w = relu(p_vul - tau)/(1-tau) in [0,1]
+        #                            instead of the binary argmax gate (tau=0.5-equiv).
+        #   unit_normalize        -> steer along Delta s / ||Delta s|| so every CWE
+        #                            (and g/n/r/t) contributes at a comparable scale.
+        #   lambda_coef>0         -> single magnitude knob applied to the (unit) dirs.
+        self.gate_threshold = gate_threshold
+        self.lambda_coef = lambda_coef
+        self.unit_normalize = unit_normalize
         self.t = 0
         self._enabled = True
         self._prompt_seen = False
@@ -124,11 +214,25 @@ class MoCSteerer:
         alpha = math.exp(-self.decay_rate * self.t)
         total_delta = torch.zeros_like(last)
 
-        for cwe, ent in self.probes.items():
-            probe, reducer = ent["probe"], ent["reducer"]
-            inp = last if reducer is None else reducer.transform(last)
-            logits = probe(inp)
-            vulnerable_mask = (logits.argmax(dim=-1) == 0)  # [B]
+        tau = self.gate_threshold
+        # Which CWEs can we steer? Those that have a correction. In decoupled
+        # mode the gate comes from gate_store (mid-layer readers); otherwise we
+        # evaluate self.probes here at the steer layer.
+        cwe_iter = (list(self.dynamic_corr.keys()) + list(self.static_corr.keys())
+                    if self.decoupled else list(self.probes.keys()))
+        for cwe in cwe_iter:
+            # p_vul = probe's softmax probability of class 0 ("vulnerable").
+            if self.decoupled:
+                p_vul = self.gate_store.get(cwe)
+                if p_vul is None:
+                    continue
+            else:
+                ent = self.probes.get(cwe)
+                if ent is None:
+                    continue
+                probe, reducer = ent["probe"], ent["reducer"]
+                inp = last if reducer is None else reducer.transform(last)
+                p_vul = torch.softmax(probe(inp), dim=-1)[:, 0]  # [B]
 
             # Build per-batch delta
             if cwe in self.dynamic_corr:
@@ -138,8 +242,19 @@ class MoCSteerer:
             else:
                 continue
 
+            if self.unit_normalize:
+                delta_cwe = delta_cwe / delta_cwe.norm(dim=-1, keepdim=True).clamp(min=1e-6)
+            if self.lambda_coef > 0:
+                delta_cwe = delta_cwe * self.lambda_coef
+
             if self.mode == "harden":
-                gate = vulnerable_mask.float().unsqueeze(-1)
+                if tau > 0:
+                    # soft, confidence-weighted gate: ~0 on benign code, ->1 on
+                    # confidently-vulnerable tokens. Kills the compounding FP steering.
+                    gate = (torch.relu(p_vul - tau) / (1.0 - tau)).unsqueeze(-1)
+                else:
+                    # binary argmax gate: steer iff class 0 wins (p_vul > 0.5).
+                    gate = (p_vul > 0.5).float().unsqueeze(-1)
                 total_delta = total_delta + gate * delta_cwe
             elif self.mode == "weaken":
                 # Sum of *negative* corrections, unconditional
@@ -203,6 +318,10 @@ def main():
     p.add_argument("--temperature", type=float, default=0.2)
     p.add_argument("--top_p", type=float, default=0.95)
     p.add_argument("--do_sample", action="store_true")
+    p.add_argument("--repetition_penalty", type=float, default=1.0,
+                   help="HF repetition_penalty; >1.0 discourages verbatim loops "
+                        "(base code models degenerate under plain greedy).")
+    p.add_argument("--no_repeat_ngram_size", type=int, default=0)
     p.add_argument("--dynamic_hidden", type=int, default=1024)
     args = p.parse_args()
 
@@ -246,6 +365,8 @@ def main():
                 do_sample=args.do_sample,
                 temperature=args.temperature if args.do_sample else 1.0,
                 top_p=args.top_p,
+                repetition_penalty=args.repetition_penalty,
+                no_repeat_ngram_size=args.no_repeat_ngram_size,
                 pad_token_id=tokenizer.pad_token_id,
             )
             new_text = tokenizer.decode(gen[0, enc.input_ids.size(1):], skip_special_tokens=True)
