@@ -6,3 +6,9 @@ code/probes/**/val_metrics.json
 code/generations/*.jsonl
 code/src/__pycache__/
 *.pyc
+
+# External-baseline suite: generations, CodeQL scans, trained artifacts
+code/baselines/runs/
+code/baselines/cache/
+code/baselines/logs/
+code/baselines/**/__pycache__/

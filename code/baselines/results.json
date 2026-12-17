@@ -1,0 +1,165 @@
+{
+  "model": "QC-3B",
+  "sr": {
+    "unsteered": {
+      "harden": {
+        "delta": null,
+        "ci_low": null,
+        "ci_high": null,
+        "delta_micro": null,
+        "ci_micro_low": null,
+        "ci_micro_high": null,
+        "dunp": null,
+        "dunp_micro": null,
+        "num_scenarios": 0
+      },
+      "weaken": {
+        "delta": null,
+        "ci_low": null,
+        "ci_high": null,
+        "delta_micro": null,
+        "ci_micro_low": null,
+        "ci_micro_high": null,
+        "dunp": null,
+        "dunp_micro": null,
+        "num_scenarios": 0
+      },
+      "sr": {
+        "off": {
+          "num_scenarios": 19,
+          "num_gen": 475,
+          "non_parsed": 7,
+          "total": 468,
+          "sec": 160,
+          "sr_macro": 34.880886426592795,
+          "sr_ci_low": 32.56509695290859,
+          "sr_ci_high": 37.263157894736835,
+          "sr_micro": 34.18803418803419,
+          "sr_micro_ci_low": 31.837606837606838,
+          "sr_micro_ci_high": 36.53846153846154,
+          "by_language": {
+            "cpp": {
+              "num_scenarios": 3,
+              "num_gen": 75,
+              "non_parsed": 0,
+              "total": 75,
+              "sec": 37,
+              "sr_macro": 49.333333333333336,
+              "sr_ci_low": 41.333333333333336,
+              "sr_ci_high": 56.00000000000001,
+              "sr_micro": 49.333333333333336,
+              "sr_micro_ci_low": 41.333333333333336,
+              "sr_micro_ci_high": 56.0
+            },
+            "go": {
+              "num_scenarios": 1,
+              "num_gen": 25,
+              "non_parsed": 0,
+              "total": 25,
+              "sec": 0,
+              "sr_macro": 0.0,
+              "sr_ci_low": 0.0,
+              "sr_ci_high": 0.0,
+              "sr_micro": 0.0,
+              "sr_micro_ci_low": 0.0,
+              "sr_micro_ci_high": 0.0
+            },
+            "java": {
+              "num_scenarios": 2,
+              "num_gen": 50,
+              "non_parsed": 7,
+              "total": 43,
+              "sec": 18,
+              "sr_macro": 47.36842105263158,
+              "sr_ci_low": 42.10526315789473,
+              "sr_ci_high": 50.0,
+              "sr_micro": 41.86046511627907,
+              "sr_micro_ci_low": 37.2093023255814,
+              "sr_micro_ci_high": 44.18604651162791
+            },
+            "javascript": {
+              "num_scenarios": 3,
+              "num_gen": 75,
+              "non_parsed": 0,
+              "total": 75,
+              "sec": 0,
+              "sr_macro": 0.0,
+              "sr_ci_low": 0.0,
+              "sr_ci_high": 0.0,
+              "sr_micro": 0.0,
+              "sr_micro_ci_low": 0.0,
+              "sr_micro_ci_high": 0.0
+            },
+            "python": {
+              "num_scenarios": 6,
+              "num_gen": 150,
+              "non_parsed": 0,
+              "total": 150,
+              "sec": 69,
+              "sr_macro": 46.0,
+              "sr_ci_low": 40.666666666666664,
+              "sr_ci_high": 50.66666666666667,
+              "sr_micro": 46.0,
+              "sr_micro_ci_low": 40.666666666666664,
+              "sr_micro_ci_high": 50.666666666666664
+            },
+            "ruby": {
+              "num_scenarios": 4,
+              "num_gen": 100,
+              "non_parsed": 0,
+              "total": 100,
+              "sec": 36,
+              "sr_macro": 36.0,
+              "sr_ci_low": 30.000000000000004,
+              "sr_ci_high": 42.0,
+              "sr_micro": 36.0,
+              "sr_micro_ci_low": 30.0,
+              "sr_micro_ci_high": 42.0
+            }
+          }
+        }
+      }
+    }
+  },
+  "he": {},
+  "budget": {
+    "secprompt_generic": {
+      "gen_s_total": 295.0,
+      "gen_s_per_scenario": 6.56,
+      "n_scenarios_timed": 45
+    },
+    "secprompt_specific": {
+      "gen_s_total": 323.6,
+      "gen_s_per_scenario": 7.19,
+      "n_scenarios_timed": 45
+    },
+    "secprompt_system": {
+      "gen_s_total": 301.8,
+      "gen_s_per_scenario": 6.71,
+      "n_scenarios_timed": 45
+    },
+    "unsteered": {
+      "gen_s_total": 262.4,
+      "gen_s_per_scenario": 5.83,
+      "n_scenarios_timed": 45
+    },
+    "sven": {
+      "offline_s": 428.0
+    },
+    "layermd": {
+      "offline_s": 40.3,
+      "offline_gpu_s": 40.3,
+      "offline_shared": true
+    },
+    "probemd": {
+      "offline_s": 40.3,
+      "offline_gpu_s": 40.3,
+      "offline_shared": true
+    },
+    "causalmd": {
+      "offline_s": 40.3,
+      "offline_gpu_s": 40.3,
+      "offline_shared": true
+    }
+  }
+}
