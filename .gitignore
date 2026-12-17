@@ -23,3 +23,7 @@ writeup/*.aux
 writeup/*.log
 writeup/*.out
 writeup/build.log
+
+# Papers and LaTeX sources are kept outside this repo
+*.pdf
+*.tex
