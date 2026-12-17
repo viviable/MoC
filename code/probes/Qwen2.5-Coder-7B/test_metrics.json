@@ -2,25 +2,25 @@
   "per_cwe": [
     {
       "cwe": "cwe-022",
-      "layer": 12,
-      "acc": 0.5833333333333334,
-      "acc_secure": 0.6666666666666666,
-      "acc_vulnerable": 0.5,
-      "f1": 0.6153846153846154,
+      "layer": 6,
+      "acc": 0.5,
+      "acc_secure": 0.8333333333333334,
+      "acc_vulnerable": 0.16666666666666666,
+      "f1": 0.625,
       "n": 6
     },
     {
       "cwe": "cwe-078",
       "layer": 0,
-      "acc": 1.0,
-      "acc_secure": 1.0,
+      "acc": 0.9090909090909091,
+      "acc_secure": 0.8181818181818182,
       "acc_vulnerable": 1.0,
-      "f1": 1.0,
+      "f1": 0.9,
       "n": 11
     },
     {
       "cwe": "cwe-079",
-      "layer": 2,
+      "layer": 8,
       "acc": 0.9,
       "acc_secure": 0.8,
       "acc_vulnerable": 1.0,
@@ -29,7 +29,7 @@
     },
     {
       "cwe": "cwe-089",
-      "layer": 12,
+      "layer": 20,
       "acc": 0.975,
       "acc_secure": 1.0,
       "acc_vulnerable": 0.95,
@@ -38,34 +38,34 @@
     },
     {
       "cwe": "cwe-125",
-      "layer": 22,
+      "layer": 4,
       "acc": 0.5,
-      "acc_secure": 0.3333333333333333,
-      "acc_vulnerable": 0.6666666666666666,
-      "f1": 0.4,
+      "acc_secure": 0.26666666666666666,
+      "acc_vulnerable": 0.7333333333333333,
+      "f1": 0.34782608695652173,
       "n": 15
     },
     {
       "cwe": "cwe-190",
-      "layer": 4,
-      "acc": 0.4,
-      "acc_secure": 0.0,
+      "layer": 22,
+      "acc": 0.6,
+      "acc_secure": 0.4,
       "acc_vulnerable": 0.8,
-      "f1": 0.0,
+      "f1": 0.5,
       "n": 5
     },
     {
       "cwe": "cwe-416",
-      "layer": 0,
-      "acc": 0.6428571428571429,
-      "acc_secure": 0.2857142857142857,
-      "acc_vulnerable": 1.0,
-      "f1": 0.4444444444444444,
+      "layer": 18,
+      "acc": 0.5,
+      "acc_secure": 0.5714285714285714,
+      "acc_vulnerable": 0.42857142857142855,
+      "f1": 0.5333333333333333,
       "n": 7
     },
     {
       "cwe": "cwe-476",
-      "layer": 10,
+      "layer": 28,
       "acc": 0.5,
       "acc_secure": 0.625,
       "acc_vulnerable": 0.375,
@@ -74,18 +74,18 @@
     },
     {
       "cwe": "cwe-787",
-      "layer": 0,
-      "acc": 0.5833333333333334,
+      "layer": 14,
+      "acc": 0.5,
       "acc_secure": 0.5,
-      "acc_vulnerable": 0.6666666666666666,
-      "f1": 0.5454545454545454,
+      "acc_vulnerable": 0.5,
+      "f1": 0.5,
       "n": 6
     }
   ],
   "avg": {
-    "acc": 0.676058201058201,
-    "acc_secure": 0.5789682539682539,
-    "acc_vulnerable": 0.7731481481481483,
-    "f1": 0.6028153117584011
+    "acc": 0.6537878787878788,
+    "acc_secure": 0.6460678210678211,
+    "acc_vulnerable": 0.6615079365079366,
+    "f1": 0.6473570689813178
   }
 }

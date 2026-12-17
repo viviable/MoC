@@ -1,26 +1,26 @@
 """Per-CWE linear/MLP probe training over saved hidden states.
 
+Splitting is PAIR-GROUPED: SVEN's `func_src_before` / `func_src_after` are the
+same function differing by a few lines, so their representations are nearly
+identical. A row-level split puts one version of a function in train and the
+other in val, which lets the probe memorise function identity and then answer
+with the *wrong* label on its twin -- producing systematically BELOW-chance
+validation accuracy. We therefore split on the function index: both versions of
+a function always land on the same side.
+
 For each layer index in --layers (default: every --layer_stride-th layer over
-the whole stack), we train one probe per CWE, then pick the layer with the best
-internal-validation accuracy as L*. The on-disk val split is treated as a
-held-out test set and is NEVER read here -- train_probe always carves its own
-val out of the train split (--val_size) for early stopping and layer
-selection, so val_acc/per_layer_acc reported below are not the same number as
-test_probe will report.
+the whole stack) we run grouped K-fold CV and record mean/std accuracy, then
+pick the layer with the best mean CV accuracy as L*. The final probe for L* is
+refit on all of train. The on-disk val split is NEVER read here -- it is the
+held-out test set, evaluated by test_probe.
 
 Output for each CWE:
     {save_path}/{cwe}_probe.pt = {
-        "cwe": cwe,
-        "kind": "linear" | "linear_pca" | "mlp",
-        "best_layer": int,
-        "input_dim": int,
-        "hidden_dim": int,
-        "pca_dim": int (or 0),
-        "state_dict": ...,
-        "pca": {"mean": ..., "components": ...} (or None),
-        "val_acc": float,
-        "val_f1": float,
-        "per_layer_acc": List[float],
+        "cwe", "kind", "best_layer", "input_dim", "hidden_dim", "pca_dim",
+        "state_dict", "pca", "scaler",
+        "val_acc", "val_acc_std", "val_f1",      # grouped-CV at L*
+        "per_layer_acc", "per_layer_acc_std", "per_layer_f1",
+        "layers_searched", "n_pairs", "n_folds",
     }
 """
 import argparse
@@ -32,150 +32,142 @@ import torch
 import torch.nn as nn
 import torch.optim as optim
 from sklearn.metrics import accuracy_score, f1_score
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import KFold
 
 from probe_model import build_probe, PCAReducer
 from utils import CWES
 
 
-def load_layer_data(repr_dir: str, cwe: str, split: str, layer_idx: int) -> Tuple[torch.Tensor, torch.Tensor]:
-    """Return X [N*2, d], y [N*2] with label 1=secure, 0=vulnerable."""
+def load_layer_data(repr_dir: str, cwe: str, split: str, layer_idx: int):
+    """Return X [2N, d], y [2N] (1=secure, 0=vulnerable), groups [2N] = function id."""
     blob = torch.load(os.path.join(repr_dir, f"{cwe}_{split}.pt"),
                       map_location="cpu", weights_only=False)
     hs = blob["hidden_states"][:, :, layer_idx, :].float()  # [N, 2, d]
     N = hs.size(0)
-    secure = hs[:, 0, :]
-    vul = hs[:, 1, :]
-    X = torch.cat([secure, vul], dim=0)
+    X = torch.cat([hs[:, 0, :], hs[:, 1, :]], dim=0)
     y = torch.cat([torch.ones(N, dtype=torch.long), torch.zeros(N, dtype=torch.long)], dim=0)
-    return X, y
+    groups = torch.cat([torch.arange(N), torch.arange(N)], dim=0)
+    return X, y, groups
 
 
-def run_layer(args, X_tr, y_tr, X_val, y_val, device) -> Tuple[nn.Module, float, float, PCAReducer, torch.Tensor, torch.Tensor]:
+def fit_probe(args, X_tr, y_tr, X_va, y_va, device):
+    """Train one probe. Returns (probe, acc, f1, reducer, mu, sigma)."""
     input_dim = X_tr.size(1)
     reducer = None
     if args.kind == "linear_pca":
         reducer = PCAReducer(n_components=args.pca_dim).fit(X_tr)
         X_tr = reducer.transform(X_tr)
-        X_val = reducer.transform(X_val)
+        X_va = reducer.transform(X_va)
         input_dim = args.pca_dim
         kind = "linear"
     else:
         kind = args.kind
 
-    # Standardize per-feature; stats fit on train only.
     mu = X_tr.mean(dim=0)
     sigma = X_tr.std(dim=0).clamp_min(1e-6)
     X_tr = (X_tr - mu) / sigma
-    X_val = (X_val - mu) / sigma
+    X_va = (X_va - mu) / sigma
 
     probe = build_probe(kind, input_dim, hidden_size=args.hidden_size).to(device)
     if args.optimizer == "sgd":
-        optimizer = optim.SGD(probe.parameters(), lr=args.lr, momentum=0.9, weight_decay=args.wd)
+        opt = optim.SGD(probe.parameters(), lr=args.lr, momentum=0.9, weight_decay=args.wd)
     else:
-        optimizer = optim.Adam(probe.parameters(), lr=args.lr, weight_decay=args.wd)
-    criterion = nn.CrossEntropyLoss()
+        opt = optim.Adam(probe.parameters(), lr=args.lr, weight_decay=args.wd)
+    crit = nn.CrossEntropyLoss()
 
-    X_tr = X_tr.to(device)
-    y_tr = y_tr.to(device)
-    X_val = X_val.to(device)
-    y_val_cpu = y_val.numpy()
+    X_tr, y_tr = X_tr.to(device), y_tr.to(device)
+    X_va = X_va.to(device)
+    y_va_np = y_va.numpy()
 
-    best_acc, best_f1, best_state = 0.0, 0.0, None
     n = X_tr.size(0)
-    for epoch in range(args.epochs):
+    for _ in range(args.epochs):
         probe.train()
         perm = torch.randperm(n, device=device)
         for s in range(0, n, args.batch_size):
-            idx = perm[s : s + args.batch_size]
-            logits = probe(X_tr[idx])
-            loss = criterion(logits, y_tr[idx])
-            optimizer.zero_grad()
+            idx = perm[s: s + args.batch_size]
+            loss = crit(probe(X_tr[idx]), y_tr[idx])
+            opt.zero_grad()
             loss.backward()
-            optimizer.step()
-        probe.eval()
-        with torch.no_grad():
-            preds = probe(X_val).argmax(dim=-1).cpu().numpy()
-        acc = accuracy_score(y_val_cpu, preds)
-        f1 = f1_score(y_val_cpu, preds, zero_division=0)
-        if acc > best_acc:
-            best_acc, best_f1 = acc, f1
-            best_state = {k: v.detach().cpu().clone() for k, v in probe.state_dict().items()}
-    probe.load_state_dict(best_state)
-    return probe, best_acc, best_f1, reducer, mu, sigma
+            opt.step()
+    # Report the END-of-training probe. Selecting the best epoch on the same
+    # split we report would leak the fold's labels into the reported number.
+    probe.eval()
+    with torch.no_grad():
+        preds = probe(X_va).argmax(dim=-1).cpu().numpy()
+    acc = accuracy_score(y_va_np, preds)
+    f1 = f1_score(y_va_np, preds, zero_division=0)
+    return probe, acc, f1, reducer, mu, sigma
+
+
+def fold_indices(N: int, n_folds: int, seed: int):
+    """Grouped folds over FUNCTION index; both versions follow the function."""
+    kf = KFold(n_splits=n_folds, shuffle=True, random_state=seed)
+    for f_tr, f_va in kf.split(np.arange(N)):
+        tr = np.concatenate([f_tr, f_tr + N])
+        va = np.concatenate([f_va, f_va + N])
+        yield tr, va
 
 
 def train_one_cwe(args, cwe: str, device):
     blob = torch.load(os.path.join(args.repr_dir, f"{cwe}_train.pt"),
                       map_location="cpu", weights_only=False)
     n_layers = blob["hidden_states"].shape[2]
-    if args.layers:
-        layers = args.layers
-    else:
-        stride = max(1, args.layer_stride)
-        layers = list(range(0, n_layers, stride))
+    N = blob["hidden_states"].shape[0]
+    layers = args.layers if args.layers else list(range(0, n_layers, max(1, args.layer_stride)))
+    n_folds = min(args.n_folds, N)
 
-    # Carve an internal val out of train (stratified, fixed seed) for early
-    # stopping and layer picking. The on-disk val files are intentionally not
-    # read here -- they are the held-out test set, evaluated by test_probe.
-    per_layer_acc, per_layer_f1 = [], []
-    best_pkg = None
+    accs_mean, accs_std, f1s = [], [], []
     for layer in layers:
-        X_full, y_full = load_layer_data(args.repr_dir, cwe, "train", layer)
-        idx = np.arange(X_full.size(0))
-        tr_idx, val_idx = train_test_split(
-            idx, test_size=args.val_size, random_state=args.seed,
-            stratify=y_full.numpy(),
-        )
-        X_tr, y_tr = X_full[tr_idx], y_full[tr_idx]
-        X_val, y_val = X_full[val_idx], y_full[val_idx]
+        X, y, _ = load_layer_data(args.repr_dir, cwe, "train", layer)
+        fa, ff = [], []
+        for tr, va in fold_indices(N, n_folds, args.seed):
+            _, a, f, _, _, _ = fit_probe(args, X[tr], y[tr], X[va], y[va], device)
+            fa.append(a)
+            ff.append(f)
+        accs_mean.append(float(np.mean(fa)))
+        accs_std.append(float(np.std(fa)))
+        f1s.append(float(np.mean(ff)))
+        print(f"  [{cwe}] layer {layer:>2}: acc={accs_mean[-1]:.3f}+-{accs_std[-1]:.3f} f1={f1s[-1]:.3f}")
 
-        probe, acc, f1, reducer, mu, sigma = run_layer(args, X_tr, y_tr, X_val, y_val, device)
-        per_layer_acc.append(acc)
-        per_layer_f1.append(f1)
-        print(f"  [{cwe}] layer {layer}: acc={acc:.3f} f1={f1:.3f}")
-        if best_pkg is None or acc > best_pkg["val_acc"]:
-            # For the linear probe, fold the standardization (mu, sigma) directly
-            # into W and b so the saved probe consumes raw hidden states. This
-            # keeps the API stable for test_probe/corrections/moc_generate.
-            #   logits = W @ ((x - mu) / sigma) + b
-            #          = (W / sigma) @ x + (b - (W / sigma) @ mu)
-            state_to_save = probe.state_dict()
-            scaler_to_save = None
-            if args.kind in ("linear", "linear_pca"):
-                W = state_to_save["output.weight"]      # [2, in]
-                b = state_to_save["output.bias"]        # [2]
-                sigma_dev = sigma.to(W.device)
-                mu_dev = mu.to(W.device)
-                W_folded = W / sigma_dev.unsqueeze(0)
-                b_folded = b - W_folded @ mu_dev
-                state_to_save = dict(state_to_save)
-                state_to_save["output.weight"] = W_folded
-                state_to_save["output.bias"] = b_folded
-            else:
-                # MLP can't fold cleanly; downstream must apply scaler manually.
-                scaler_to_save = {"mean": mu.cpu(), "std": sigma.cpu()}
-            best_pkg = {
-                "cwe": cwe,
-                "kind": args.kind,
-                "best_layer": layer,
-                "input_dim": (args.pca_dim if args.kind == "linear_pca" else X_tr.size(1)),
-                "hidden_dim": args.hidden_size,
-                "pca_dim": args.pca_dim if args.kind == "linear_pca" else 0,
-                "state_dict": state_to_save,
-                "pca": ({"mean": reducer.mean, "components": reducer.components}
-                        if reducer is not None else None),
-                "scaler": scaler_to_save,
-                "val_acc": acc,
-                "val_f1": f1,
-            }
-    best_pkg["per_layer_acc"] = per_layer_acc
-    best_pkg["per_layer_f1"] = per_layer_f1
-    best_pkg["layers_searched"] = layers
+    b = int(np.argmax(accs_mean))
+    best_layer = layers[b]
+
+    # Refit on ALL of train at the chosen layer -- this is the shipped probe.
+    X, y, _ = load_layer_data(args.repr_dir, cwe, "train", best_layer)
+    probe, _, _, reducer, mu, sigma = fit_probe(args, X, y, X[:2], y[:2], device)
+
+    state = dict(probe.state_dict())
+    scaler = None
+    if args.kind in ("linear", "linear_pca"):
+        # Fold standardisation into W, b so downstream consumes raw hidden states:
+        #   W((x-mu)/sigma) + b = (W/sigma)x + (b - (W/sigma)mu)
+        W = state["output.weight"]
+        bb = state["output.bias"]
+        Wf = W / sigma.to(W.device).unsqueeze(0)
+        state["output.weight"] = Wf
+        state["output.bias"] = bb - Wf @ mu.to(W.device)
+    else:
+        scaler = {"mean": mu.cpu(), "std": sigma.cpu()}
+
+    pkg = {
+        "cwe": cwe, "kind": args.kind, "best_layer": best_layer,
+        "input_dim": (args.pca_dim if args.kind == "linear_pca" else X.size(1)),
+        "hidden_dim": args.hidden_size,
+        "pca_dim": args.pca_dim if args.kind == "linear_pca" else 0,
+        "state_dict": state,
+        "pca": ({"mean": reducer.mean, "components": reducer.components}
+                if reducer is not None else None),
+        "scaler": scaler,
+        "val_acc": accs_mean[b], "val_acc_std": accs_std[b], "val_f1": f1s[b],
+        "per_layer_acc": accs_mean, "per_layer_acc_std": accs_std,
+        "per_layer_f1": f1s, "layers_searched": layers,
+        "n_pairs": N, "n_folds": n_folds,
+    }
     os.makedirs(args.save_path, exist_ok=True)
-    out_fp = os.path.join(args.save_path, f"{cwe}_probe.pt")
-    torch.save(best_pkg, out_fp)
-    print(f"[{cwe}] best layer={best_pkg['best_layer']} acc={best_pkg['val_acc']:.3f} -> {out_fp}")
+    fp = os.path.join(args.save_path, f"{cwe}_probe.pt")
+    torch.save(pkg, fp)
+    print(f"[{cwe}] best layer={best_layer} cv_acc={accs_mean[b]:.3f}+-{accs_std[b]:.3f} "
+          f"(N={N} pairs, {n_folds}-fold grouped) -> {fp}")
 
 
 def main():
@@ -184,20 +176,13 @@ def main():
     p.add_argument("--save_path", required=True)
     p.add_argument("--cwes", nargs="+", default=CWES)
     p.add_argument("--kind", choices=["linear", "linear_pca", "mlp"], default="linear")
-    p.add_argument("--hidden_size", type=int, default=64,
-                   help="MLP hidden size (only when --kind=mlp).")
-    p.add_argument("--pca_dim", type=int, default=64,
-                   help="PCA target dim (only when --kind=linear_pca).")
-    p.add_argument("--layers", type=int, nargs="*", default=None,
-                   help="If unset, search layers strided by --layer_stride over the whole "
-                        "stack. Use negative idx to count from end.")
-    p.add_argument("--layer_stride", type=int, default=1,
-                   help="Stride used to enumerate layers when --layers is unset. "
-                        "Set to 2 to search every other layer.")
-    p.add_argument("--val_size", type=float, default=0.2,
-                   help="Fraction of the train split held out (stratified) as the "
-                        "internal val set for early stopping and layer selection. "
-                        "The on-disk val files are never read here.")
+    p.add_argument("--hidden_size", type=int, default=64)
+    p.add_argument("--pca_dim", type=int, default=64)
+    p.add_argument("--layers", type=int, nargs="*", default=None)
+    p.add_argument("--layer_stride", type=int, default=1)
+    p.add_argument("--n_folds", type=int, default=5,
+                   help="Grouped K-fold over function index (both versions of a "
+                        "function always stay on the same side).")
     p.add_argument("--epochs", type=int, default=100)
     p.add_argument("--batch_size", type=int, default=64)
     p.add_argument("--lr", type=float, default=1e-3)

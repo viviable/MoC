@@ -12,3 +12,14 @@ code/baselines/runs/
 code/baselines/cache/
 code/baselines/logs/
 code/baselines/**/__pycache__/
+
+# Cached activation dumps: 9 GB, regenerable from code/src/get_representation*.py
+code/representations_pool/
+code/representations_tok/
+
+# Editor and LaTeX byproducts
+*.bak
+writeup/*.aux
+writeup/*.log
+writeup/*.out
+writeup/build.log

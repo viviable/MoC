@@ -46,6 +46,17 @@ def load_layer_hidden(repr_dir: str, cwe: str, split: str, layer_idx: int):
     return blob["hidden_states"][:, :, layer_idx, :].float()  # [N, 2, d]
 
 
+def residual_norm(repr_dir: str, cwe: str, split: str, layer_idx: int) -> float:
+    """Mean L2 norm of the residual stream at this layer -- the scale the
+    correction is added to. Used to make Delta comparable ACROSS CWEs and
+    layers: the raw g/n/r vectors differ by up to 5 orders of magnitude
+    (|Delta_n|/|h| ranges from 0.01 to ~900 on Qwen2.5-Coder-7B), so an
+    un-normalised additive mixture is dominated by whichever CWE happens to
+    carry the largest vector."""
+    h = load_layer_hidden(repr_dir, cwe, split, layer_idx)
+    return h.reshape(-1, h.size(-1)).norm(dim=-1).mean().item()
+
+
 # ---------- Static corrections ----------
 
 def correction_group_mean(secure: torch.Tensor, vul: torch.Tensor) -> torch.Tensor:
@@ -80,7 +91,9 @@ def correction_pca_normal(secure: torch.Tensor, vul: torch.Tensor,
 
 
 def compute_static(args):
-    out: Dict[str, Dict] = {"method": args.method, "best_layer": {}, "delta": {}}
+    out: Dict[str, Dict] = {"method": args.method, "best_layer": {}, "delta": {},
+                            "delta_raw": {}, "delta_unit": {}, "ref_norm": {},
+                            "normalized": bool(args.normalize), "scale": args.scale}
     for cwe in args.cwes:
         pkg = load_probe_pkg(args.probe_dir, cwe)
         layer = pkg["best_layer"]
@@ -101,8 +114,21 @@ def compute_static(args):
             delta = correction_pca_normal(secure, vul, W, reducer)
         else:
             raise ValueError(args.method)
-        out["delta"][cwe] = delta.detach().cpu().float()
-        print(f"[{cwe}] layer={layer} delta-norm={delta.norm().item():.3f}")
+        delta = delta.detach().cpu().float()
+        raw_norm = delta.norm().item()
+        ref = residual_norm(args.repr_dir, cwe, "train", layer)
+        unit = delta / max(raw_norm, 1e-8)
+        out["delta_raw"][cwe] = delta
+        out["delta_unit"][cwe] = unit
+        out["ref_norm"][cwe] = ref
+        if args.normalize:
+            # |Delta| == scale * mean|h| at this layer, for every CWE alike.
+            out["delta"][cwe] = unit * (args.scale * ref)
+        else:
+            out["delta"][cwe] = delta
+        print(f"[{cwe}] layer={layer} |delta_raw|={raw_norm:.4f} "
+              f"mean|h|={ref:.2f} raw_ratio={raw_norm / max(ref, 1e-8):.4f} "
+              f"-> shipped |delta|={out['delta'][cwe].norm().item():.4f}")
     os.makedirs(args.save_path, exist_ok=True)
     out_fp = os.path.join(args.save_path, f"static_{args.method}.pt")
     torch.save(out, out_fp)
@@ -188,6 +214,13 @@ def main():
     p.add_argument("--method", choices=["g", "n", "r", "t"], required=True,
                    help="g=group mean, n=normal, r=PCA-normal, t=dynamic NN")
     # dynamic-specific
+    p.add_argument("--normalize", type=int, default=1,
+                   help="1 = rescale each CWE's Delta to scale*mean||h|| at its "
+                        "layer, so the additive mixture is actually a mixture. "
+                        "0 = ship the raw vector (original behaviour).")
+    p.add_argument("--scale", type=float, default=0.1,
+                   help="Correction magnitude as a fraction of the residual-stream "
+                        "norm. This is the strength axis of the sweep.")
     p.add_argument("--hidden", type=int, default=1024)
     p.add_argument("--epochs", type=int, default=200)
     p.add_argument("--batch_size", type=int, default=32)

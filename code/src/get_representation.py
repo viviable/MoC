@@ -23,22 +23,36 @@ from typing import List
 
 import torch
 from tqdm import tqdm
-from transformers import AutoModelForCausalLM, AutoTokenizer
+from transformers import AutoModelForCausalLM, AutoTokenizer, AutoConfig
 
 from utils import CWES, build_prompt, load_split, sample_few_shot, find_change_token_span
 
 
 def load_model(model_name: str, dtype=torch.bfloat16):
+    """Load a text-only OR a VL-wrapped checkpoint.
+
+    Qwen3.5 ships as `Qwen3_5ForConditionalGeneration` with the LM under a
+    `text_config`. AutoModelForCausalLM does not map that architecture, so we
+    fall back to the generic AutoModel and reach for the text stack. We only
+    ever feed text, so the vision tower is never exercised.
+    """
     tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=True)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
-    model = AutoModelForCausalLM.from_pretrained(
-        model_name,
-        torch_dtype=dtype,
-        device_map="auto",
-        trust_remote_code=True,
-    )
+    kw = dict(dtype=dtype, device_map="auto", trust_remote_code=True)
+    try:
+        model = AutoModelForCausalLM.from_pretrained(model_name, **kw)
+    except (ValueError, KeyError, TypeError) as e:
+        print(f"[info] AutoModelForCausalLM failed ({type(e).__name__}); "
+              f"falling back to AutoModel for a VL-wrapped checkpoint.")
+        from transformers import AutoModel
+        model = AutoModel.from_pretrained(model_name, **kw)
     model.eval()
+    cfg = AutoConfig.from_pretrained(model_name, trust_remote_code=True)
+    tc = getattr(cfg, "text_config", cfg)
+    print(f"[info] {model_name}: {model.__class__.__name__}  "
+          f"layers={getattr(tc, 'num_hidden_layers', '?')} "
+          f"d={getattr(tc, 'hidden_size', '?')}")
     return model, tokenizer
 
 
