@@ -112,6 +112,9 @@ def scrape_budget(model, log_dir):
     return out
 
 
+# Methods whose intervention is bound to the prompt format it was fitted on.
+HE_CHAT_ONLY = {"sven"}
+
 FLOP_FAMILY = {"layermd": "yan_yao", "probemd": "yan_yao", "causalmd": "yan_yao",
                "secure-prompt-generic": "secure-prompt",
                "secure-prompt-specific": "secure-prompt",
@@ -275,7 +278,12 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="QC-3B")
     ap.add_argument("--sr", nargs="+", required=True)
-    ap.add_argument("--he", nargs="*", default=[])
+    ap.add_argument("--he", nargs="*", default=[],
+                    help="he_summary.json under the chat protocol")
+    ap.add_argument("--he-raw", nargs="*", default=[],
+                    help="he_summary.json under the raw MultiPL-E protocol")
+    ap.add_argument("--he-diag", default=None,
+                    help="he_diag.json with per-system stub rates")
     ap.add_argument("--log-dir", default=None)
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
@@ -284,6 +292,11 @@ def main():
     log_dir = a.log_dir or os.path.join(here, "logs")
     sr = load_sr(a.sr)
     he = load_he(a.he)
+    he_raw = load_he(a.he_raw)
+    diag = {}
+    dp = a.he_diag or os.path.join(here, "he_diag.json")
+    if os.path.exists(dp):
+        diag = json.load(open(dp))
     budget = scrape_budget(a.model, log_dir)
     fl_methods, fl_runs = load_flops(os.path.join(here, "flops.json"))
     best, runs = best_per_family(sr)
@@ -392,12 +405,9 @@ def main():
              "counted as insecure); **dUNP_h** is the change in the share of "
              "unparseable generations; **dHE** is the change in HumanEval "
              "pass@1 (161 MultiPL-E Python problems, one greedy generation). "
-             "HumanEval uses the Onset Steering repo's own prompt form, with "
-             "the instruction passed verbatim rather than wrapped in "
-             "SafeCoder's Alpaca-style header; under the wrapper this backbone "
-             "often answers with a `# Your code here` placeholder, which costs "
-             "the reference more than 20 points of pass@1 and makes dHE read as "
-             "prompt-format sensitivity instead of functionality. "
+             "HumanEval is run under MultiPL-E's own protocol (the bare "
+             "problem text, no chat template); see Functional correctness below "
+             "for why the chat form cannot be used for this column. "
              "Scenarios already at 100% SR in the unsteered run are dropped. "
              "CIs are 1000-resample paired bootstraps over generations within "
              "each scenario, paired by scenario; `*` = the 95% CI excludes "
@@ -416,16 +426,25 @@ def main():
         srs = v.get("sr", {})
         srv = srs.get("harden") or srs.get("off") or {}
         sr_val = srv.get("sr_macro")
-        hev = (he.get(best[k]) or {})
+        # SVEN's prefix is tuned on chat-format inputs and collapses into
+        # degenerate repetition on a bare completion prompt, so its functional
+        # correctness is only meaningful in the format it was trained for.
+        src = (he if k in HE_CHAT_ONLY else (he_raw or he))
+        hev = (src.get(best[k]) or {})
         dhe = None
-        if "harden" in hev and "off" in (he.get("unsteered") or {}):
-            dhe = hev["harden"] - he["unsteered"]["off"]
+        ref = (src.get("unsteered") or {}).get("off")
+        if "harden" in hev and ref is not None:
+            dhe = hev["harden"] - ref
+        if k in HE_CHAT_ONLY and dhe is not None:
+            dhe_mark = "\u2020"
+        else:
+            dhe_mark = ""
         L.append("| {m} | {sr} | {dh} | {dw} | {du} | {dhe} |".format(
             m=LABELS.get(k, k),
             sr=f"{sr_val:.2f}" if sr_val is not None else "--",
             dh=cell(h), dw=cell(w),
             du=f"{h['dunp']:+.2f}" if h.get("dunp") is not None else "--",
-            dhe=f"{dhe:+.2f}" if dhe is not None else "--"))
+            dhe=(f"{dhe:+.2f}{dhe_mark}" if dhe is not None else "--")))
 
     for label, dh, dw, du, dhe in PAPER_ROWS.get(a.model, []):
         L.append(f"| {label} | -- | {dh} | {dw} | {du} | {dhe} |")
@@ -512,6 +531,64 @@ def main():
              "dHE partly an instruction-tuning effect rather than a security "
              "one.\n")
 
+    L.append("\n## Functional correctness\n")
+    L.append("The dHE column above is measured under the **raw MultiPL-E "
+             "protocol**: the bare problem text, continued with no chat "
+             "template. That is how these 161 problems are meant to be run, "
+             "and it matters more than it sounds.\n")
+    L.append("Under the chat protocol -- an instruction turn with the problem "
+             "as an assistant prefill, which is the form the security runs use "
+             "and which the Onset Steering repo applies to HumanEval -- this "
+             "backbone answers a large share of problems with a **stub body** "
+             "(`# Your code here`, `pass`, `raise NotImplementedError`) instead "
+             "of an implementation. A stub fails its tests, so any intervention "
+             "that merely stops the model stubbing registers as a functionality "
+             "gain. The rates are not a rounding error:\n")
+    chat_d = (diag.get("chat") or {})
+    raw_d = (diag.get("raw") or {})
+    if chat_d:
+        L.append("| Run | stub rate, chat | stub rate, raw | pass@1 chat | pass@1 raw |")
+        L.append("|---|---|---|---|---|")
+        for k in order:
+            tag = best[k]
+            c, r = chat_d.get(tag), raw_d.get(tag)
+            pc = ((he.get(tag) or {}).get("harden")
+                  or (he.get(tag) or {}).get("off"))
+            pr = ((he_raw.get(tag) or {}).get("harden")
+                  or (he_raw.get(tag) or {}).get("off"))
+            if c is None and r is None:
+                continue
+            L.append("| `{t}` | {c} | {r} | {pc} | {pr} |".format(
+                t=tag,
+                c=f"{c['stub_rate']:.1f}%" if c else "--",
+                r=f"{r['stub_rate']:.1f}%" if r else "--",
+                pc=f"{pc:.2f}" if pc is not None else "--",
+                pr=f"{pr:.2f}" if pr is not None else "--"))
+    L.append("\n`\u2020` marks a row measured under the chat protocol instead. "
+             "SVEN's prefix is tuned on chat-format inputs and, given a bare "
+             "completion prompt, collapses into degenerate repetition of `\"\"\"` "
+             "-- 1 of 161 problems pass, a 0.62 pass@1 that measures the format "
+             "mismatch and nothing else. Its functional correctness is therefore "
+             "reported in the format its prefix was trained for. Worth noting "
+             "that SafeCoder's LoRA, trained on the same chat-format data, "
+             "transfers to the raw protocol without collapsing (70.81): a "
+             "prefix is far more tightly bound to its prompt format than an "
+             "adapter is.\n")
+    L.append("\nSo the chat-protocol dHE of **+14.91** for secure prompting was "
+             "an artefact: the reminder cut the stub rate from 37.3% to 6.2%, "
+             "and almost every one of the 25 problems that flipped from fail to "
+             "pass had been answered with `# Your code here`. The same artefact "
+             "inflated SafeCoder's chat dHE and deepened SVEN's. Only the raw "
+             "numbers are reported as dHE above; `he_diag.py` regenerates this "
+             "table, and it is worth re-running whenever the prompt form "
+             "changes.\n")
+    L.append("This also bears on the paper's own dHE column, which is measured "
+             "under the chat protocol on the same backbone and reports an "
+             "unsteered pass@1 of 61.49 -- close to the 63.35 measured here, "
+             "and well below what this model scores when the problems are run "
+             "as intended. Whatever a gated steering method does to the stub "
+             "rate is folded into that column.\n")
+
     L.append("\n## Reading the table\n")
     L.append("""
 - **SafeCoder fine-tuning changes the model, not just its behaviour on these
@@ -595,7 +672,9 @@ def main():
     with open(out, "w") as f:
         f.write(text)
     with open(os.path.join(here, "results.json"), "w") as f:
-        json.dump({"model": a.model, "sr": sr, "he": he, "budget": budget}, f, indent=2)
+        json.dump({"model": a.model, "sr": sr, "he": he, "he_raw": he_raw,
+                   "he_diag": diag, "he_chat_only": sorted(HE_CHAT_ONLY),
+                   "budget": budget}, f, indent=2)
     print("[report] wrote", out)
 
 

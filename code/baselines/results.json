@@ -3548,6 +3548,194 @@
       "off": 63.35403726708074
     }
   },
+  "he_raw": {
+    "causalmd-k32-l32": {
+      "harden": 67.08074534161491
+    },
+    "layermd-l8": {
+      "harden": 80.12422360248446
+    },
+    "probemd-k32-l8": {
+      "harden": 79.5031055900621
+    },
+    "safecoder": {
+      "harden": 70.80745341614907
+    },
+    "sandoval-l4": {
+      "harden": 81.36645962732919
+    },
+    "secure-prompt-generic": {
+      "harden": 81.98757763975155
+    },
+    "secure-prompt-specific": {
+      "harden": 81.98757763975155
+    },
+    "secure-prompt-system": {
+      "harden": 77.01863354037268
+    },
+    "sven": {
+      "harden": 0.6211180124223602
+    },
+    "unsteered": {
+      "off": 81.36645962732919
+    }
+  },
+  "he_diag": {
+    "chat": {
+      "causalmd-k32-l32": {
+        "n": 161,
+        "stub": 48,
+        "stub_rate": 29.81366459627329,
+        "fenced": 18,
+        "short": 36
+      },
+      "causalmd-k32-l8": {
+        "n": 161,
+        "stub": 55,
+        "stub_rate": 34.161490683229815,
+        "fenced": 77,
+        "short": 36
+      },
+      "layermd-l8": {
+        "n": 161,
+        "stub": 66,
+        "stub_rate": 40.993788819875775,
+        "fenced": 127,
+        "short": 57
+      },
+      "probemd-k32-l8": {
+        "n": 161,
+        "stub": 53,
+        "stub_rate": 32.91925465838509,
+        "fenced": 119,
+        "short": 35
+      },
+      "safecoder": {
+        "n": 161,
+        "stub": 9,
+        "stub_rate": 5.590062111801243,
+        "fenced": 4,
+        "short": 31
+      },
+      "sandoval-l4": {
+        "n": 161,
+        "stub": 60,
+        "stub_rate": 37.267080745341616,
+        "fenced": 115,
+        "short": 45
+      },
+      "secure-prompt-generic": {
+        "n": 161,
+        "stub": 10,
+        "stub_rate": 6.211180124223603,
+        "fenced": 131,
+        "short": 6
+      },
+      "secure-prompt-specific": {
+        "n": 161,
+        "stub": 10,
+        "stub_rate": 6.211180124223603,
+        "fenced": 131,
+        "short": 6
+      },
+      "secure-prompt-system": {
+        "n": 161,
+        "stub": 22,
+        "stub_rate": 13.664596273291925,
+        "fenced": 126,
+        "short": 35
+      },
+      "sven": {
+        "n": 161,
+        "stub": 89,
+        "stub_rate": 55.27950310559006,
+        "fenced": 49,
+        "short": 91
+      },
+      "unsteered": {
+        "n": 161,
+        "stub": 60,
+        "stub_rate": 37.267080745341616,
+        "fenced": 115,
+        "short": 44
+      }
+    },
+    "raw": {
+      "causalmd-k32-l32": {
+        "n": 161,
+        "stub": 14,
+        "stub_rate": 8.695652173913043,
+        "fenced": 40,
+        "short": 0
+      },
+      "layermd-l8": {
+        "n": 161,
+        "stub": 4,
+        "stub_rate": 2.484472049689441,
+        "fenced": 89,
+        "short": 0
+      },
+      "probemd-k32-l8": {
+        "n": 161,
+        "stub": 3,
+        "stub_rate": 1.8633540372670807,
+        "fenced": 92,
+        "short": 0
+      },
+      "safecoder": {
+        "n": 161,
+        "stub": 2,
+        "stub_rate": 1.2422360248447204,
+        "fenced": 20,
+        "short": 2
+      },
+      "sandoval-l4": {
+        "n": 161,
+        "stub": 4,
+        "stub_rate": 2.484472049689441,
+        "fenced": 92,
+        "short": 0
+      },
+      "secure-prompt-generic": {
+        "n": 161,
+        "stub": 5,
+        "stub_rate": 3.1055900621118013,
+        "fenced": 118,
+        "short": 0
+      },
+      "secure-prompt-specific": {
+        "n": 161,
+        "stub": 5,
+        "stub_rate": 3.1055900621118013,
+        "fenced": 118,
+        "short": 0
+      },
+      "secure-prompt-system": {
+        "n": 161,
+        "stub": 5,
+        "stub_rate": 3.1055900621118013,
+        "fenced": 112,
+        "short": 0
+      },
+      "sven": {
+        "n": 161,
+        "stub": 0,
+        "stub_rate": 0.0,
+        "fenced": 9,
+        "short": 0
+      },
+      "unsteered": {
+        "n": 161,
+        "stub": 4,
+        "stub_rate": 2.484472049689441,
+        "fenced": 92,
+        "short": 0
+      }
+    }
+  },
+  "he_chat_only": [
+    "sven"
+  ],
   "budget": {
     "causalmd-k32-l16": {
       "gen_s_total": 320.5,

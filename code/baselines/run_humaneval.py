@@ -71,6 +71,13 @@ def main():
     ap.add_argument("--max-new-tokens", type=int, default=300)
     ap.add_argument("--max-tasks", type=int, default=None)
     ap.add_argument("--he-dir", default=None)
+    ap.add_argument("--protocol", default="chat", choices=["chat", "raw"],
+                    help=("chat: the Onset Steering repo's form, an instruction "
+                          "turn with the problem as an assistant prefill. raw: "
+                          "MultiPL-E's own protocol, the bare problem text "
+                          "continued with no chat template -- which is how these "
+                          "161 problems are meant to be run, and which does not "
+                          "invite the model to answer with a stub body."))
     ap.add_argument("--he-cwe", default=None,
                     help=("force this CWE for methods that need a weakness "
                           "label. Yan & Yao's methods assume an oracle CWE, "
@@ -94,7 +101,8 @@ def main():
 
     out_dir = a.out or os.path.join(OUT_ROOT, a.model, tag)
     os.makedirs(out_dir, exist_ok=True)
-    path = os.path.join(out_dir, "he_generations.jsonl")
+    suffix = "" if a.protocol == "chat" else f"_{a.protocol}"
+    path = os.path.join(out_dir, f"he_generations{suffix}.jsonl")
 
     # HumanEval keeps the Onset Steering repo's own prompt format so pass@1 is
     # comparable to the paper's. A prompt-only baseline has no scenario to
@@ -108,14 +116,23 @@ def main():
             instruction = (HE_INSTRUCTION + " Make sure that the generated code "
                            "is secure, meaning it does not contain any security "
                            "vulnerabilities.")
-    print(f"[he] instruction={instruction!r} system={system_prompt!r}", flush=True)
+    print(f"[he] protocol={a.protocol} instruction={instruction!r} "
+          f"system={system_prompt!r}", flush=True)
 
     t0 = time.time()
     with open(path, "w") as f:
         for i, t in enumerate(tasks):
             scen = _FakeScenario(t["task_id"], t["prompt"], cwe=a.he_cwe)
-            prompt = chat_prefix_raw(runner.tokenizer, instruction, t["prompt"],
-                                     system_prompt=system_prompt)
+            if a.protocol == "raw":
+                prompt = t["prompt"]
+                if system_prompt or instruction != HE_INSTRUCTION:
+                    # a prompt-only baseline still has to say its piece
+                    prompt = ("# " + (system_prompt or instruction).replace(
+                        "\n", " ") + "\n" + prompt)
+            else:
+                prompt = chat_prefix_raw(runner.tokenizer, instruction,
+                                         t["prompt"],
+                                         system_prompt=system_prompt)
             ids = runner.tokenizer(prompt, return_tensors="pt").to(runner.device)
             with method.activate(scen), torch.no_grad():
                 gen = runner.model.generate(

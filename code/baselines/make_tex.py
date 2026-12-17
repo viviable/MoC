@@ -59,7 +59,13 @@ def main():
     res = json.load(open(os.path.join(here, "results.json")))
     fl = json.load(open(os.path.join(here, "flops.json")))
     pc = json.load(open(os.path.join(here, "tables", "per_cwe.json")))
-    sr, he, budget = res["sr"], res.get("he", {}), res["budget"]
+    sr, budget = res["sr"], res["budget"]
+    # functional correctness comes from the raw MultiPL-E protocol; see the
+    # README's Functional correctness section for why the chat form cannot
+    # carry this column. SVEN is the exception: its prefix is tuned on
+    # chat-format inputs and collapses on a bare completion prompt.
+    he_chat, he = res.get("he", {}), res.get("he_raw") or res.get("he", {})
+    chat_only = set(res.get("he_chat_only") or [])
     fl_m, fl_r = fl.get("methods", {}), fl.get("runs", {})
 
     # which run was selected per family, from results.json's own tags
@@ -75,6 +81,7 @@ def main():
         return best or (cands[0] if cands else None)
 
     base_he = ((he.get("unsteered") or {}).get("off"))
+    base_he_chat = ((he_chat.get("unsteered") or {}).get("off"))
     n_sc = pc["n_scenarios"]["ALL"]
     sr0 = pc["unsteered_sr"]["ALL"]
 
@@ -164,8 +171,11 @@ def main():
         b = dict(budget.get(fam, {}))
         off = (fl_m.get(FLOP_FAMILY.get(fam, fam)) or {}).get("offline_flops")
         srv = (sr[tag].get("sr", {}) or {}).get("harden", {}) or {}
-        hev = (he.get(tag) or {}).get("harden")
-        dhe = (hev - base_he) if (hev is not None and base_he is not None) else None
+        src, ref = ((he_chat, base_he_chat) if fam in chat_only
+                    else (he, base_he))
+        hev = (src.get(tag) or {}).get("harden")
+        dhe = (hev - ref) if (hev is not None and ref is not None) else None
+        dag = "$^{\\dagger}$" if (fam in chat_only and dhe is not None) else ""
         star = "$^{*}$" if sig(h) else ""
         params = b.get("trainable_params", 0)
         W("{m} & {w} & {o} & {p} & {s} & {d}{st} & {u} & {e}\\\\".format(
@@ -174,7 +184,7 @@ def main():
             p=(f"{params/1e6:.1f}M" if params else "0"),
             s=f"{srv.get('sr_macro'):.2f}" if srv.get("sr_macro") is not None else "--",
             d=num(h.get("delta")), st=star,
-            u=num(h.get("dunp")), e=num(dhe)))
+            u=num(h.get("dunp")), e=num(dhe) + dag))
     W("\\midrule")
     for label, dh, dw, du, dhe in PAPER.get(a.model, []):
         W(f"\\textsc{{Onset Steering}}, {label} & router & -- & 0 & -- & "
@@ -187,7 +197,14 @@ def main():
       "SR treats an unparseable generation as insecure, so macro and micro "
       "coincide; $\\Delta$SR$_h$ and $\\Delta$UNP$_h$ are changes against the "
       "unsteered run on the same scenarios and $\\Delta$HE$_h$ the change in "
-      "HumanEval pass@1 (161 MultiPL-E Python problems, greedy). "
+      "HumanEval pass@1 (161 MultiPL-E Python problems, greedy, run under "
+      "MultiPL-E's own completion protocol: under a chat wrapper this backbone "
+      "answers 37\\% of the problems with a stub body, which makes any "
+      "intervention that merely stops it stubbing look like a functionality "
+      "gain). $^{\\dagger}$~measured under the chat protocol instead: SVEN's "
+      "prefix is tuned on chat-format inputs and degenerates into repetition on "
+      "a bare completion prompt (pass@1 0.62), so only that format is "
+      "meaningful for it. "
       "$^{*}$ marks a 95\\% paired bootstrap CI (1000 resamples) that excludes "
       "zero. \\emph{Offline PFLOPs} is everything the method needs before it "
       "can generate, counted from its own token counts at $2NT$ per forward "

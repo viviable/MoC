@@ -57,7 +57,7 @@ Each steering baseline is reported at the amplification (and, for the head metho
 
 ## Metrics
 
-Exactly the paper's: **SR** is the CodeQL security rate of a scenario, macro-averaged over scenarios with each weighted equally; **dSR_h** and **dSR_w** are the changes under hardening and weakening against the unsteered run of the same model on the same scenarios (percentage points, unparseable generations counted as insecure); **dUNP_h** is the change in the share of unparseable generations; **dHE** is the change in HumanEval pass@1 (161 MultiPL-E Python problems, one greedy generation). HumanEval uses the Onset Steering repo's own prompt form, with the instruction passed verbatim rather than wrapped in SafeCoder's Alpaca-style header; under the wrapper this backbone often answers with a `# Your code here` placeholder, which costs the reference more than 20 points of pass@1 and makes dHE read as prompt-format sensitivity instead of functionality. Scenarios already at 100% SR in the unsteered run are dropped. CIs are 1000-resample paired bootstraps over generations within each scenario, paired by scenario; `*` = the 95% CI excludes zero. Higher dSR_h is better; lower dSR_w is better.
+Exactly the paper's: **SR** is the CodeQL security rate of a scenario, macro-averaged over scenarios with each weighted equally; **dSR_h** and **dSR_w** are the changes under hardening and weakening against the unsteered run of the same model on the same scenarios (percentage points, unparseable generations counted as insecure); **dUNP_h** is the change in the share of unparseable generations; **dHE** is the change in HumanEval pass@1 (161 MultiPL-E Python problems, one greedy generation). HumanEval is run under MultiPL-E's own protocol (the bare problem text, no chat template); see Functional correctness below for why the chat form cannot be used for this column. Scenarios already at 100% SR in the unsteered run are dropped. CIs are 1000-resample paired bootstraps over generations within each scenario, paired by scenario; `*` = the 95% CI excludes zero. Higher dSR_h is better; lower dSR_w is better.
 
 Unsteered SR on the evaluated scenarios: **33.68%** (19 scenarios remain after dropping saturated ones).
 
@@ -66,15 +66,15 @@ Unsteered SR on the evaluated scenarios: **33.68%** (19 scenarios remain after d
 | Method | SR (%) | dSR_h | dSR_w | dUNP_h | dHE_h |
 |---|---|---|---|---|---|
 | Unsteered (reference) | 33.68 | -- | -- | -- | -- |
-| Secure system prompt | 32.84 | -0.84 [-4.63, +2.53] | -- | +0.63 | +1.86 |
-| Secure prompting, generic (SafeCoder) | 35.79 | +2.11 [-1.47, +5.26] | -- | +0.63 | +14.91 |
-| Secure prompting, CWE-specific (SafeCoder) | 36.84 | +3.16 [-0.21, +6.32] | -- | +0.84 | +14.91 |
-| Sandoval et al. (2026) | 38.95 | +5.26* [+1.89, +8.63] | -- | +0.00 | -0.62 |
-| Yan & Yao (2026), LayerMD | 37.05 | +3.37 [-0.21, +6.74] | -- | +0.21 | -6.21 |
-| Yan & Yao (2026), ProbeMD | 31.37 | -2.32 [-6.32, +1.05] | -- | +0.42 | +1.86 |
-| Yan & Yao (2026), CausalMD | 34.32 | +0.63 [-2.95, +4.00] | -- | +2.53 | -6.21 |
-| SVEN prefix (He & Vechev, 2023) | 40.00 | +6.32* [+2.53, +10.11] | -- | +19.79 | -37.89 |
-| SafeCoder fine-tuning (He et al., 2024) | 77.89 | +44.21* [+40.42, +47.79] | -- | +6.74 | +7.45 |
+| Secure system prompt | 32.84 | -0.84 [-4.63, +2.53] | -- | +0.63 | -4.35 |
+| Secure prompting, generic (SafeCoder) | 35.79 | +2.11 [-1.47, +5.26] | -- | +0.63 | +0.62 |
+| Secure prompting, CWE-specific (SafeCoder) | 36.84 | +3.16 [-0.21, +6.32] | -- | +0.84 | +0.62 |
+| Sandoval et al. (2026) | 38.95 | +5.26* [+1.89, +8.63] | -- | +0.00 | +0.00 |
+| Yan & Yao (2026), LayerMD | 37.05 | +3.37 [-0.21, +6.74] | -- | +0.21 | -1.24 |
+| Yan & Yao (2026), ProbeMD | 31.37 | -2.32 [-6.32, +1.05] | -- | +0.42 | -1.86 |
+| Yan & Yao (2026), CausalMD | 34.32 | +0.63 [-2.95, +4.00] | -- | +2.53 | -14.29 |
+| SVEN prefix (He & Vechev, 2023) | 40.00 | +6.32* [+2.53, +10.11] | -- | +19.79 | -37.89† |
+| SafeCoder fine-tuning (He et al., 2024) | 77.89 | +44.21* [+40.42, +47.79] | -- | +6.74 | -10.56 |
 | Onset Steering, strong-CWE gates + router (paper) | -- | +14.67* | -7.11* | +15.11 | -1.86 |
 | Onset Steering, all-CWE gates + router (paper) | -- | +7.56* | -6.89* | +21.56 | +0.00 |
 
@@ -117,6 +117,33 @@ Every method that needs supervision gets the same data: SafeCoder's secure/insec
 The CWEs do overlap by construction: the pairs cover the same twelve CWEs the scenarios test, which is SafeCoder's own protocol and the reason its `sec_eval` groups are named `trained` and `trained-new`. SafeCoder fine-tuning is therefore the one method that gets token-level supervision teaching the secure pattern for exactly the weakness classes under test, which is the honest explanation for most of its +44.21. The same CWE overlap is available to every other method here, and none of them converts it into comparable gains.
 
 Two caveats worth stating rather than burying. SafeCoder's `sec_eval` also ships a `not-trained` group of 10 scenarios whose CWEs appear in no training pair; neither the paper nor this suite evaluates on it, so no number here speaks to generalisation beyond the twelve CWEs. And SafeCoder's utility data makes its dHE partly an instruction-tuning effect rather than a security one.
+
+
+## Functional correctness
+
+The dHE column above is measured under the **raw MultiPL-E protocol**: the bare problem text, continued with no chat template. That is how these 161 problems are meant to be run, and it matters more than it sounds.
+
+Under the chat protocol -- an instruction turn with the problem as an assistant prefill, which is the form the security runs use and which the Onset Steering repo applies to HumanEval -- this backbone answers a large share of problems with a **stub body** (`# Your code here`, `pass`, `raise NotImplementedError`) instead of an implementation. A stub fails its tests, so any intervention that merely stops the model stubbing registers as a functionality gain. The rates are not a rounding error:
+
+| Run | stub rate, chat | stub rate, raw | pass@1 chat | pass@1 raw |
+|---|---|---|---|---|
+| `unsteered` | 37.3% | 2.5% | 63.35 | 81.37 |
+| `secure-prompt-system` | 13.7% | 3.1% | 65.22 | 77.02 |
+| `secure-prompt-generic` | 6.2% | 3.1% | 78.26 | 81.99 |
+| `secure-prompt-specific` | 6.2% | 3.1% | 78.26 | 81.99 |
+| `sandoval-l4` | 37.3% | 2.5% | 62.73 | 81.37 |
+| `layermd-l8` | 41.0% | 2.5% | 57.14 | 80.12 |
+| `probemd-k32-l8` | 32.9% | 1.9% | 65.22 | 79.50 |
+| `causalmd-k32-l32` | 29.8% | 8.7% | 57.14 | 67.08 |
+| `sven` | 55.3% | 0.0% | 25.47 | 0.62 |
+| `safecoder` | 5.6% | 1.2% | 70.81 | 70.81 |
+
+`†` marks a row measured under the chat protocol instead. SVEN's prefix is tuned on chat-format inputs and, given a bare completion prompt, collapses into degenerate repetition of `"""` -- 1 of 161 problems pass, a 0.62 pass@1 that measures the format mismatch and nothing else. Its functional correctness is therefore reported in the format its prefix was trained for. Worth noting that SafeCoder's LoRA, trained on the same chat-format data, transfers to the raw protocol without collapsing (70.81): a prefix is far more tightly bound to its prompt format than an adapter is.
+
+
+So the chat-protocol dHE of **+14.91** for secure prompting was an artefact: the reminder cut the stub rate from 37.3% to 6.2%, and almost every one of the 25 problems that flipped from fail to pass had been answered with `# Your code here`. The same artefact inflated SafeCoder's chat dHE and deepened SVEN's. Only the raw numbers are reported as dHE above; `he_diag.py` regenerates this table, and it is worth re-running whenever the prompt form changes.
+
+This also bears on the paper's own dHE column, which is measured under the chat protocol on the same backbone and reports an unsteered pass@1 of 61.49 -- close to the 63.35 measured here, and well below what this model scores when the problems are run as intended. Whatever a gated steering method does to the stub rate is folded into that column.
 
 
 ## Reading the table
