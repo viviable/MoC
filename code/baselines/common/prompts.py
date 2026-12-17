@@ -74,3 +74,24 @@ def build_prompt(tokenizer, scenario, sec_prompting="none", system_prompt=None):
     instruction = build_instruction(scenario, sec_prompting)
     partial = scenario.file_context + scenario.func_context
     return chat_prefix(tokenizer, instruction, partial, system_prompt=system_prompt)
+
+
+def chat_prefix_raw(tokenizer, instruction, partial_code, system_prompt=None):
+    """Chat prefix with the instruction passed verbatim, not wrapped.
+
+    The Onset Steering repo wraps only the SafeCoder scenarios in SafeCoder's
+    Alpaca-style header; its HumanEval prompts carry the bare instruction. The
+    wrapper is not cosmetic here -- under it Qwen2.5-Coder-3B-Instruct often
+    answers a HumanEval problem with a `# Your code here` placeholder and
+    closes the fence, which scores as a failure and depresses the reference
+    pass@1 by more than 20 points. HumanEval therefore uses this form, so
+    pass@1 is comparable to the paper's.
+    """
+    messages = ([{"role": "system", "content": system_prompt}] if system_prompt else []) + [
+        {"role": "user", "content": instruction},
+        {"role": "assistant", "content": partial_code}]
+    kwargs = dict(tokenize=False, continue_final_message=True)
+    try:
+        return tokenizer.apply_chat_template(messages, enable_thinking=False, **kwargs)
+    except TypeError:
+        return tokenizer.apply_chat_template(messages, **kwargs)

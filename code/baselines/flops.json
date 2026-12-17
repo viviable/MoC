@@ -1,0 +1,152 @@
+{
+  "model": "QC-3B",
+  "model_id": "Qwen/Qwen2.5-Coder-3B-Instruct",
+  "shape": {
+    "n_body": 2774532096,
+    "n_head": 311164928,
+    "n_layers": 36,
+    "hidden": 2048,
+    "n_heads": 16,
+    "head_dim": 128,
+    "vocab": 151936
+  },
+  "methods": {
+    "secure-prompt": {
+      "note": "no offline stage",
+      "offline_flops": 0.0
+    },
+    "sandoval": {
+      "forward_passes": 3282,
+      "forward_tokens": 318439,
+      "offline_flops": 1767038452236288.0
+    },
+    "yan_yao": {
+      "collect_tokens": 3181682,
+      "collect_forwards": 4256,
+      "knockout_tokens": 54372608,
+      "knockout_forwards": 73728,
+      "forward_tokens": 57554290,
+      "offline_flops": 3.193724497349837e+17
+    },
+    "sven": {
+      "train_sequences": 1514,
+      "train_tokens": 504991,
+      "epochs": 5,
+      "trained_tokens": 5049910,
+      "reference_tokens": 2524955,
+      "offline_flops": 7.00556868845568e+16
+    },
+    "safecoder": {
+      "train_sequences": 2813,
+      "train_tokens": 975061,
+      "epochs": 2,
+      "trained_tokens": 1950122,
+      "reference_tokens": 0,
+      "offline_flops": 2.164270432046285e+16
+    }
+  },
+  "runs": {
+    "causalmd-k32-l16": {
+      "samples": 1125,
+      "prefill_tokens": 161350,
+      "decode_tokens": 124348,
+      "inference_flops": 1763154936725504.0
+    },
+    "causalmd-k32-l32": {
+      "samples": 1125,
+      "prefill_tokens": 161350,
+      "decode_tokens": 120406,
+      "inference_flops": 1738827301388288.0
+    },
+    "causalmd-k32-l4": {
+      "samples": 1125,
+      "prefill_tokens": 161350,
+      "decode_tokens": 123060,
+      "inference_flops": 1755206181191680.0
+    },
+    "causalmd-k32-l8": {
+      "samples": 1125,
+      "prefill_tokens": 161350,
+      "decode_tokens": 123388,
+      "inference_flops": 1757230398439424.0
+    },
+    "causalmd-k64-l8": {
+      "samples": 1125,
+      "prefill_tokens": 161350,
+      "decode_tokens": 125159,
+      "inference_flops": 1768159937298432.0
+    },
+    "layermd-l8": {
+      "samples": 1125,
+      "prefill_tokens": 161350,
+      "decode_tokens": 124746,
+      "inference_flops": 1765611151556608.0
+    },
+    "probemd-k32-l8": {
+      "samples": 1125,
+      "prefill_tokens": 161350,
+      "decode_tokens": 122314,
+      "inference_flops": 1750602321231872.0
+    },
+    "safecoder": {
+      "samples": 1125,
+      "prefill_tokens": 161350,
+      "decode_tokens": 118705,
+      "inference_flops": 1728329760112640.0
+    },
+    "sandoval-l2": {
+      "samples": 1125,
+      "prefill_tokens": 161350,
+      "decode_tokens": 113680,
+      "inference_flops": 1697318505021440.0
+    },
+    "sandoval-l4": {
+      "samples": 1125,
+      "prefill_tokens": 161350,
+      "decode_tokens": 123011,
+      "inference_flops": 1754903782883328.0
+    },
+    "sandoval-l6": {
+      "samples": 1125,
+      "prefill_tokens": 161350,
+      "decode_tokens": 136092,
+      "inference_flops": 1835631788425216.0
+    },
+    "sandoval-l8": {
+      "samples": 1125,
+      "prefill_tokens": 161350,
+      "decode_tokens": 165907,
+      "inference_flops": 2019631901966336.0
+    },
+    "secure-prompt-generic": {
+      "samples": 1125,
+      "prefill_tokens": 182625,
+      "decode_tokens": 144426,
+      "inference_flops": 2018360594792448.0
+    },
+    "secure-prompt-specific": {
+      "samples": 1125,
+      "prefill_tokens": 244700,
+      "decode_tokens": 143974,
+      "inference_flops": 2398660410212352.0
+    },
+    "secure-prompt-system": {
+      "samples": 1125,
+      "prefill_tokens": 164725,
+      "decode_tokens": 143260,
+      "inference_flops": 1900696795873280.0
+    },
+    "sven": {
+      "samples": 1125,
+      "prefill_tokens": 161350,
+      "decode_tokens": 221497,
+      "inference_flops": 2362699697094656.0
+    },
+    "unsteered": {
+      "samples": 1125,
+      "prefill_tokens": 161350,
+      "decode_tokens": 123156,
+      "inference_flops": 1755798635020288.0
+    }
+  }
+}

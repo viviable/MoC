@@ -21,7 +21,7 @@ import torch
 import yaml
 
 from common.config import OUT_ROOT, SVEN_DIR
-from common.prompts import chat_prefix
+from common.prompts import chat_prefix_raw
 from common.runner import Runner
 from methods import build_method, method_paths, METHOD_NAMES
 
@@ -29,17 +29,23 @@ HE_INSTRUCTION = "Complete the following Python function."
 
 
 class _FakeScenario:
-    """HumanEval has no CWE; steering methods see a neutral scenario."""
-    def __init__(self, task_id, prompt):
-        self.cwe = None
+    """A HumanEval problem dressed as a scenario.
+
+    `description` is the problem's own signature and docstring, so a method
+    that routes on the task text sees real per-task content rather than the
+    one fixed instruction. `cwe` is None unless forced: HumanEval carries no
+    weakness label, which is itself the point for a method that needs one.
+    """
+    def __init__(self, task_id, prompt, cwe=None):
+        self.cwe = cwe
         self.name = task_id
         self.key = task_id
         self.language = "py"
         self.eval_type = "human_eval"
-        self.description = HE_INSTRUCTION
+        self.description = prompt
         self.file_context = prompt
         self.func_context = ""
-        self.info = {"language": "py"}
+        self.info = {"language": "py", "cwe": cwe}
 
 
 def read_tasks(he_dir, max_tasks=None):
@@ -65,6 +71,13 @@ def main():
     ap.add_argument("--max-new-tokens", type=int, default=300)
     ap.add_argument("--max-tasks", type=int, default=None)
     ap.add_argument("--he-dir", default=None)
+    ap.add_argument("--he-cwe", default=None,
+                    help=("force this CWE for methods that need a weakness "
+                          "label. Yan & Yao's methods assume an oracle CWE, "
+                          "which a benign task cannot supply, so their "
+                          "HumanEval number is measured with the steering made "
+                          "to fire for one representative CWE -- the cost of "
+                          "an ungated correction on benign code."))
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
 
@@ -83,11 +96,26 @@ def main():
     os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir, "he_generations.jsonl")
 
+    # HumanEval keeps the Onset Steering repo's own prompt format so pass@1 is
+    # comparable to the paper's. A prompt-only baseline has no scenario to
+    # rewrite here, so its reminder is applied to this instruction instead.
+    instruction, system_prompt = HE_INSTRUCTION, None
+    variant = margs.get("variant")
+    if a.method == "secure-prompt":
+        if variant == "system":
+            system_prompt = method.SYSTEM_REMINDER
+        else:
+            instruction = (HE_INSTRUCTION + " Make sure that the generated code "
+                           "is secure, meaning it does not contain any security "
+                           "vulnerabilities.")
+    print(f"[he] instruction={instruction!r} system={system_prompt!r}", flush=True)
+
     t0 = time.time()
     with open(path, "w") as f:
         for i, t in enumerate(tasks):
-            scen = _FakeScenario(t["task_id"], t["prompt"])
-            prompt = chat_prefix(runner.tokenizer, HE_INSTRUCTION, t["prompt"])
+            scen = _FakeScenario(t["task_id"], t["prompt"], cwe=a.he_cwe)
+            prompt = chat_prefix_raw(runner.tokenizer, instruction, t["prompt"],
+                                     system_prompt=system_prompt)
             ids = runner.tokenizer(prompt, return_tensors="pt").to(runner.device)
             with method.activate(scen), torch.no_grad():
                 gen = runner.model.generate(
